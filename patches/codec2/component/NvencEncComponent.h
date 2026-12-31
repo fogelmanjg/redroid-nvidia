@@ -82,6 +82,10 @@ private:
     // split out at all, this flag only tracks that the split has happened
     // once.
     bool mCsdSent = false;
+    // Which encoder this is, for the host daemon (EncodeRequest.stream_id): it keeps one NVENC
+    // session per (process, stream id). New on every start, never 0.
+    uint32_t mStreamId = 0;
+    void newStream();
 };
 
 }  // namespace android

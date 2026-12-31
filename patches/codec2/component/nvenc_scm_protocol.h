@@ -71,6 +71,11 @@ typedef struct {
      * Set to 1 on a sender's own first call to force a fresh
      * IDR+SPS/PPS regardless of whether the resolution actually changed. */
     uint32_t force_idr;
+    /* Tells apart the encoders running in one instance; the daemon keeps one session per (process,
+     * stream_id). Each encoder picks a random one, never 0, when it starts. It takes the place of
+     * the struct's tail padding, so the message size did not change: an older component sends 0
+     * and an older daemon ignores it. */
+    uint32_t stream_id;
 } EncodeRequest;
 
 typedef struct {

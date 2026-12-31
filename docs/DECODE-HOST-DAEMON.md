@@ -25,11 +25,11 @@ NVIDIA just needs it hosted where its glibc stack is.
 
 ## Prerequisites (host)
 
-- An NVIDIA GPU with the proprietary driver, and **`nvidia-vaapi-driver`** installed
-  (`nvidia_drv_video.so`). Verify: `LIBVA_DRIVER_NAME=nvidia vainfo` lists `VAEntrypointVLD`
-  profiles (H.264/HEVC/VP9...).
+- An NVIDIA GPU with the proprietary driver.
 - Build tools and dev headers: `gcc make pkg-config libva-dev libavcodec-dev libavutil-dev`
-  plus Mesa GBM/EGL and libdrm dev (already present on a desktop GPU host).
+  plus Mesa GBM/EGL and libdrm dev (already present on a desktop GPU host), and for the driver below
+  `git meson ninja-build libffmpeg-nvenc-dev libgstreamer-plugins-bad1.0-dev`. `install.sh` installs
+  them where there is `apt`.
 
 ## Install
 
@@ -42,6 +42,15 @@ It builds the daemon from redroid-hwenc (`make HWDEC=1`), installs it to
 it. The service runs the daemon with `LIBVA_DRIVER_NAME=nvidia`, serving
 `/dev/vaapi-helper/socket` (the forge's default `REDROID_FORGE_VAAPI_DIR`). The socket is created
 world-connectable so the forge container can reach it through its `/dev/vaapi-helper` bind.
+
+### The NVDEC driver, with a VP9 fix
+
+`nvidia-vaapi-driver` up to 0.0.18 forgets part of VP9's loop-filter state between frames, so most VP9
+frames came out slightly different from what the file says. The fix is
+[its pull request 477](https://github.com/elFarto/nvidia-vaapi-driver/pull/477), not merged yet.
+`install.sh` builds 0.0.18 with that patch (`build-driver.sh`) into `/opt/redroid-nvidia/vaapi-daemon/dri`,
+which only this daemon uses; the system's driver is left alone. If it can't be built, the daemon uses the
+`nvidia-vaapi-driver` package, if installed: everything works, with those differences in VP9.
 
 ## Verify
 
@@ -75,6 +84,9 @@ only the host packaging of the shared component.
 On 31/12/2026, on a GTX 1050 Ti and an RTX 4060 (Debian 13, Android 15): H.264, HEVC and VP9 files up to 720p play
 with a correct picture through this daemon. An earlier version of this page advised leaving `nvdec` off on the
 RTX 4060; that no longer applies.
+
+Compared frame by frame with a software decoder, H.264, HEVC and VP9 at 360p and 720p are identical on both cards,
+through the daemon and from an app inside Android.
 
 By default, apps that use Android's basic player still pick the software decoder
 ([redroid-forge #132](https://github.com/fogelmanjg/redroid-forge/issues/132)); those tests changed the codec list by

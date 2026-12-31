@@ -182,7 +182,7 @@ int vtest_encode_resource(uint32_t res_id, uint32_t width, uint32_t height,
 }
 
 int vtest_encode_via_scm(int dmabuf_fd, uint32_t width, uint32_t height, uint32_t drm_format,
-                         uint32_t stride, uint64_t modifier, bool forceIdr, uint8_t **out_buf,
+                         uint32_t stride, uint64_t modifier, uint32_t streamId, bool forceIdr, uint8_t **out_buf,
                          uint32_t *out_len) {
     /* dmabuf_fd is borrowed from the caller's C2Handle/native_handle_t, same
      * as vtest_encode_resource()'s own res-id-resolution step above - never
@@ -211,6 +211,7 @@ int vtest_encode_via_scm(int dmabuf_fd, uint32_t width, uint32_t height, uint32_
     req.stride = stride;
     req.modifier = modifier;
     req.force_idr = forceIdr ? 1 : 0;
+    req.stream_id = streamId;
 
     char cmsg_buf[CMSG_SPACE(sizeof(int))];
     struct iovec iov = {.iov_base = &req, .iov_len = sizeof(req)};

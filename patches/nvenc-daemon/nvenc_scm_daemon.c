@@ -30,13 +30,16 @@
  * match that independence.
  */
 
+#define _GNU_SOURCE /* struct ucred */
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -76,6 +79,14 @@ send_response(int conn_fd, int32_t status, const uint8_t *buf, uint32_t size)
    }
 }
 
+static pid_t
+peer_pid(int conn_fd)
+{
+   struct ucred cred = {0};
+   socklen_t len = sizeof(cred);
+   return getsockopt(conn_fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 ? cred.pid : 0;
+}
+
 static void
 handle_connection(int conn_fd)
 {
@@ -103,13 +114,11 @@ handle_connection(int conn_fd)
     * answer, not a request to guess. */
    uint64_t modifier = req.modifier;
 
-   if (req.force_idr)
-      vtest_gpu_encode_force_idr();
-
    const uint8_t *coded = NULL;
    uint32_t coded_len = 0;
    /* vtest_gpu_encode_dmabuf() consumes fd either way. */
-   int ret = vtest_gpu_encode_dmabuf(fd, req.width, req.height, req.drm_format, modifier,
+   int ret = vtest_gpu_encode_dmabuf(peer_pid(conn_fd), req.stream_id, req.force_idr != 0,
+                                     fd, req.width, req.height, req.drm_format, modifier,
                                       req.stride, &coded, &coded_len);
    if (ret) {
       send_response(conn_fd, ret, NULL, 0);
@@ -154,6 +163,11 @@ main(int argc, char **argv)
    fprintf(stderr, "nvenc_scm_daemon: listening on %s\n", socket_path);
 
    while (1) {
+      struct pollfd pfd = { .fd = listen_fd, .events = POLLIN };
+      const int ready = poll(&pfd, 1, 5000);
+      vtest_gpu_encode_release_idle();
+      if (ready <= 0)
+         continue;
       int conn_fd = accept(listen_fd, NULL, NULL);
       if (conn_fd < 0) {
          if (errno == EINTR)
@@ -161,6 +175,10 @@ main(int argc, char **argv)
          perror("accept");
          break;
       }
+      /* One connection at a time: a client that stops halfway must not hold up everybody else. */
+      const struct timeval limit = { .tv_sec = 1 };
+      setsockopt(conn_fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+      setsockopt(conn_fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
       handle_connection(conn_fd);
       close(conn_fd);
    }

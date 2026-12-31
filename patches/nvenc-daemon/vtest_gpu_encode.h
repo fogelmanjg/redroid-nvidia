@@ -17,11 +17,15 @@
 #ifndef VTEST_GPU_ENCODE_H
 #define VTEST_GPU_ENCODE_H
 
+#include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 /*
  * Encodes one frame from the given resource's current content.
  *
+ * pid, stream_id: which video stream this frame belongs to. Each one has its own encoder session.
+ * force_idr: start that stream over, with an IDR carrying SPS/PPS.
  * fd: a dma_buf fd for the resource (consumed on success or failure - the
  *     caller should not use it afterward either way).
  * drm_format, modifier, stride: the resource's real layout, as reported by
@@ -32,7 +36,8 @@
  *
  * Returns 0 on success, or a negative errno.
  */
-int vtest_gpu_encode_dmabuf(int fd, uint32_t width, uint32_t height,
+int vtest_gpu_encode_dmabuf(pid_t pid, uint32_t stream_id, bool force_idr,
+                            int fd, uint32_t width, uint32_t height,
                             uint32_t drm_format, uint64_t modifier,
                             uint32_t stride, const uint8_t **out_buf,
                             uint32_t *out_len);
@@ -53,14 +58,9 @@ uint64_t vtest_gpu_encode_discover_modifier(uint32_t drm_format, uint32_t width,
                                             uint32_t height);
 
 /*
- * Forces the next vtest_gpu_encode_dmabuf() call to re-initialize NVENC
- * (where repeatSPSPPS lives) even if the resolution hasn't changed from the
- * previous call - the persistent session's own reconfigure check only
- * fires on a genuine resolution change otherwise, silently continuing a
- * prior, unrelated client's session (P-frames, no SPS/PPS) for a brand new
- * one at the same size. Callers should invoke this once per new streaming
- * session, before their own first encode call.
+ * Gives back the encoder sessions of the streams that stopped sending frames. Call it every few
+ * seconds.
  */
-void vtest_gpu_encode_force_idr(void);
+void vtest_gpu_encode_release_idle(void);
 
 #endif /* VTEST_GPU_ENCODE_H */

@@ -40,11 +40,17 @@ Plain `gcc`, no big build system — matches this project's own `tests/tier7_*.c
 gcc -O2 -Wall -o nvenc_scm_daemon nvenc_scm_daemon.c vtest_gpu_encode.c -lpthread -ldl
 ```
 
-`vtest_gpu_encode.c`/`.h` here are the exact same files as
-[`../virglrenderer/vtest_gpu_encode.c`](../virglrenderer/vtest_gpu_encode.c) — kept in sync manually
-(vendored twice rather than shared via a build-system dependency, matching this project's existing
-convention of vendoring whole files rather than introducing cross-directory build coupling). Needs
+redroid-forge builds this same daemon from its own copy (`backend/native/nvenc-daemon`): keep both equal.
+[`../virglrenderer/vtest_gpu_encode.c`](../virglrenderer/vtest_gpu_encode.c), for the Venus path, is where
+it came from and is older: it still has one encoder for everybody. Needs
 FFmpeg's `nv-codec-headers` installed to `/usr/local/include`, same as the rest of Tier 7.
+
+## Several streams at once
+
+Each running encoder has its own NVENC session, told apart by the process it comes from and the `stream_id` in
+its requests. A session is given back after 30 s without frames. GeForce drivers cap the sessions
+(12 on an RTX 4060 with driver 620); past that, a new stream is refused unless another one has been quiet for
+2 s. `journalctl -u nvenc-daemon` shows each stream that starts, ends or is refused.
 
 ## Running
 

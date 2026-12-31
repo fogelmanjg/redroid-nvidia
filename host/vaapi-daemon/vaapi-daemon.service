@@ -4,8 +4,10 @@ Documentation=https://github.com/fogelmanjg/redroid-nvidia/blob/main/docs/DECODE
 After=network.target
 
 [Service]
-# nvidia-vaapi-driver (nvidia_drv_video.so) -> NVDEC. libva finds it on the host's default path.
+# nvidia-vaapi-driver (nvidia_drv_video.so) -> NVDEC. Ours, with a VP9 fix that no release has yet
+# (build-driver.sh), and the system's if it isn't there.
 Environment=LIBVA_DRIVER_NAME=nvidia
+Environment=LIBVA_DRIVERS_PATH=/opt/redroid-nvidia/vaapi-daemon/dri:/usr/lib/x86_64-linux-gnu/dri:/usr/lib64/dri:/usr/lib/dri
 # The socket the forge adopts. Must match the forge's REDROID_FORGE_VAAPI_DIR (default below).
 Environment=REDROID_FORGE_VAAPI_SOCKET=/dev/vaapi-helper/socket
 # umask 0 so the socket is world-connectable: the forge CONTAINER (a different uid) connects to it

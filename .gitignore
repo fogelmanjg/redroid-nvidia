@@ -3,3 +3,4 @@ artifacts/
 
 # host VA-API daemon build output (binary, not source)
 host/vaapi-daemon/daemon
+host/vaapi-daemon/nvidia_drv_video.so

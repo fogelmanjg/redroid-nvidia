@@ -10,6 +10,8 @@
 #include <sys/system_properties.h>
 #include <unistd.h>
 
+#include <atomic>
+
 #include <cstdio>
 #include <string>
 
@@ -99,15 +101,34 @@ NvencEncComponent::~NvencEncComponent() {
     if (mRenderNodeFd >= 0) close(mRenderNodeFd);
 }
 
+void NvencEncComponent::newStream() {
+    // Not arc4random(): it may call getrandom(), which this service's seccomp policy doesn't list.
+    static std::atomic<uint32_t> counter{0};
+    uint32_t id = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (read(fd, &id, sizeof(id)) != (ssize_t)sizeof(id)) id = 0;
+        close(fd);
+    }
+    if (id == 0) id = ++counter;
+    mStreamId = id;
+    mCsdSent = false;
+}
+
 c2_status_t NvencEncComponent::onInit() {
+    newStream();
     return C2_OK;
 }
 
+// A stopped encoder can be started again: that is a new video, with its own SPS/PPS.
 c2_status_t NvencEncComponent::onStop() {
+    newStream();
     return C2_OK;
 }
 
-void NvencEncComponent::onReset() {}
+void NvencEncComponent::onReset() {
+    newStream();
+}
 
 void NvencEncComponent::onRelease() {}
 
@@ -289,7 +310,7 @@ void NvencEncComponent::process(const std::unique_ptr<C2Work> &work,
          * fundamentally cannot name it, no matter how correctly it's parsed.
          * Fall back to the SCM_RIGHTS transport instead. */
         ret = vtest_encode_via_scm(dmabufFd, width, height, drmFormat, stride, formatModifier,
-                                    /*forceIdr=*/!mCsdSent, &coded, &codedSize);
+                                    mStreamId, /*forceIdr=*/!mCsdSent, &coded, &codedSize);
         if (ret) ALOGE("vtest_encode_via_scm failed: %d", ret);
     }
     if (ret) {

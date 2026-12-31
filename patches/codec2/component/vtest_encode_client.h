@@ -92,7 +92,7 @@ int vtest_encode_resource(uint32_t res_id, uint32_t width, uint32_t height,
  * Returns 0 on success, or a negative errno.
  */
 int vtest_encode_via_scm(int dmabuf_fd, uint32_t width, uint32_t height, uint32_t drm_format,
-                         uint32_t stride, uint64_t modifier, bool forceIdr, uint8_t **out_buf,
+                         uint32_t stride, uint64_t modifier, uint32_t streamId, bool forceIdr, uint8_t **out_buf,
                          uint32_t *out_len);
 
 #ifdef __cplusplus

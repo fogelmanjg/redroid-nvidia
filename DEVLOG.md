@@ -2770,3 +2770,23 @@ per-instance socket mount.
 **Credit:** built with Claude (Anthropic) — direction and decisions by the maintainer, implementation
 largely Claude's. The root cause, fix B (sampler-shadow) and the live RTX 4060 validation came out of
 paired human + Claude debugging sessions (a guest-side and a host-side half).
+
+## 2026-12-31 — NVENC: one session per stream; VP9 exact
+
+**Two video streams at the same time broke both.** The daemon had one encoder for the whole host, so with two
+viewers of one instance, or two instances, each P frame was coded against the previous frame of whichever stream
+came last. It went unnoticed because every test until now had one viewer. redroid-hwenc had the same bug and the fix is the same: the daemon keeps one NVENC session
+per (process, `stream_id`), and the component picks a random id each time it starts. The id sits in what was the
+request's tail padding, so old and new components and daemons still talk to each other; an old component sends 0, which already
+keeps instances apart. Sessions idle for 30 s are given back. GeForce drivers cap the sessions (12 on the RTX
+4060, driver 620): past that, a new stream takes the place of one that has been quiet for 2 s, or is refused. Taking sessions from
+live streams was tried first and dropped everybody to 2 fps.
+
+Also gone: a leak of the CUDA mapping on every resolution change, and a diagnostic log line per frame.
+
+Checked on both cards: three streams of one instance at once on the GTX 1050 Ti, and three plus one from another
+instance on the RTX 4060, all correct at 57-59 fps. Fourteen on the RTX 4060: twelve run at about 27 fps, two are refused.
+
+**VP9 was not exact.** Compared with ffmpeg's software decoder, 176 of 180 frames differed (slightly). It is a bug in
+nvidia-vaapi-driver, fixed by its unmerged pull request 477; the decode daemon now brings its own build with it. H.264, HEVC and
+VP9 are now identical frame by frame on both cards, through the daemon and from inside Android.
