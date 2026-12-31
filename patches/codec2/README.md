@@ -1,5 +1,9 @@
 # codec2 — the guest side: `c2.hardware.encoder.h264` for real
 
+> **Since 31/12/2026** the component is named `c2.nvenc.encoder.h264` and its store registers as
+> `IComponentStore/default1`, so it can share an instance with redroid-hwenc's VA-API service
+> (hardware decode). The names in the history below are the earlier ones.
+
 A real `C2Component` for `c2.hardware.encoder.h264`, wired to redroid-nvidia's own
 `VCMD_ENCODE_RESOURCE` (host-side NVENC — see [`../virglrenderer/README.md`](../virglrenderer/README.md)
 and the main `README.md`'s Tier 7 section, both confirmed end to end on real hardware before this

@@ -1,5 +1,5 @@
 /*
- * A real C2Component for c2.hardware.encoder.h264, backed by
+ * A real C2Component for c2.nvenc.encoder.h264, backed by
  * redroid-nvidia's VCMD_ENCODE_RESOURCE (host-side NVENC, confirmed end to
  * end on real hardware - see redroid-nvidia's README.md/DEVLOG.md, Tier 7).
  *

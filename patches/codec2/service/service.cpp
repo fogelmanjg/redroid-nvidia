@@ -15,7 +15,7 @@
  */
 
 /*
- * redroid-nvidia Tier 7: registers c2.hardware.encoder.h264 for real,
+ * redroid-nvidia Tier 7: registers c2.nvenc.encoder.h264 for real,
  * createComponent()/createInterface() constructing an NvencEncComponent
  * whose process() calls VCMD_ENCODE_RESOURCE (host-side NVENC, confirmed
  * end to end - see redroid-nvidia's README.md/DEVLOG.md) instead of
@@ -26,11 +26,18 @@
  * adapted from AOSP's official empty-service template at
  * frameworks/av/media/codec2/hal/services/vendor.cpp.
  *
- * Only one Codec2 IComponentStore may register as "default" at a time -
- * this service, redroid-hwenc's vaapi one, and AOSP's own stock default
- * service are mutually exclusive product choices, not meant to coexist in
- * the same device build (they happen to share this AOSP checkout because
- * both hardware-encoder projects were developed against it).
+ * This store registers as "default1", NOT "default": redroid-hwenc's vaapi
+ * service (which also provides hardware decode on NVIDIA) owns "default",
+ * and an instance may run both. Two VINTF fragments declaring the same
+ * instance make libvintf reject the WHOLE device manifest, not just the
+ * second one: keymaster then aborts, vold waits for it forever, and Android
+ * never gets past early init. Keep kInstanceName and
+ * manifest_media_c2_nvenc.xml in sync.
+ *
+ * The component name is this project's own for the same reason: the vaapi
+ * service also lists a "c2.hardware.encoder.h264", which cannot encode on
+ * NVIDIA, and Android asks "default" first. With a shared name every encode
+ * session would be created there and fail.
  */
 
 //#define LOG_NDEBUG 0
@@ -49,6 +56,9 @@
 #include <codec2/aidl/ParamTypes.h>
 
 #include "NvencEncComponent.h"
+
+// Codec2 store instance name, see the top comment.
+static constexpr char kInstanceName[] = "default1";
 
 // This is the absolute on-device path of the prebuilt_etc module
 // "android.hardware.media.c2-nvenc-seccomp_policy" in Android.bp.
@@ -82,13 +92,13 @@ public:
         // redroid-hwenc's own vaapi service.cpp for the on-device
         // confirmation that a custom name is invisible to real apps even
         // though vintf accepts it fine.
-        return "default";
+        return kInstanceName;
     }
 
     virtual c2_status_t createComponent(
             C2String name,
             std::shared_ptr<C2Component>* const component) override {
-        if (name != "c2.hardware.encoder.h264") {
+        if (name != "c2.nvenc.encoder.h264") {
             return C2_NOT_FOUND;
         }
         auto intf = std::make_shared<android::NvencEncInterface>(mReflectorHelper);
@@ -99,7 +109,7 @@ public:
     virtual c2_status_t createInterface(
             C2String name,
             std::shared_ptr<C2ComponentInterface>* const interface) override {
-        if (name != "c2.hardware.encoder.h264") {
+        if (name != "c2.nvenc.encoder.h264") {
             return C2_NOT_FOUND;
         }
         auto intf = std::make_shared<android::NvencEncInterface>(mReflectorHelper);
@@ -112,7 +122,7 @@ public:
     virtual std::vector<std::shared_ptr<const C2Component::Traits>>
             listComponents() override {
         auto traits = std::make_shared<C2Component::Traits>();
-        traits->name = "c2.hardware.encoder.h264";
+        traits->name = "c2.nvenc.encoder.h264";
         traits->domain = C2Component::DOMAIN_VIDEO;
         traits->kind = C2Component::KIND_ENCODER;
         traits->rank = 1; // lower than the stock software encoder's rank -- prefer this one
@@ -229,7 +239,7 @@ int main(int /* argc */, char** /* argv */) {
     if (store == nullptr) {
         LOG(ERROR) << "Cannot create Codec2's IComponentStore service.";
     } else {
-        const std::string serviceName = std::string(IComponentStore::descriptor) + "/default";
+        const std::string serviceName = std::string(IComponentStore::descriptor) + "/" + kInstanceName;
         binder_exception_t ex = AServiceManager_addService(
                 store->asBinder().get(), serviceName.c_str());
         if (ex != EX_NONE) {

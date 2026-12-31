@@ -1,6 +1,6 @@
 // redroid-nvidia Tier 7: the real C2Component wiring VCMD_ENCODE_RESOURCE
 // (host-side NVENC, confirmed end to end - see redroid-nvidia's README.md/
-// DEVLOG.md) into c2.hardware.encoder.h264's process() callback.
+// DEVLOG.md) into c2.nvenc.encoder.h264's process() callback.
 //
 // Structural reference: redroid-hwenc's own libvaapi_codec2_component
 // (external/vaapi_codec2/component/Android.bp in this same tree).
