@@ -1,0 +1,21 @@
+[Unit]
+Description=redroid-forge VA-API decode daemon (hwdec/nvdec, NVIDIA host, glibc)
+Documentation=https://github.com/fogelmanjg/redroid-nvidia/blob/main/docs/DECODE-HOST-DAEMON.md
+After=network.target
+
+[Service]
+# nvidia-vaapi-driver (nvidia_drv_video.so) -> NVDEC. libva finds it on the host's default path.
+Environment=LIBVA_DRIVER_NAME=nvidia
+# The socket the forge adopts. Must match the forge's REDROID_FORGE_VAAPI_DIR (default below).
+Environment=REDROID_FORGE_VAAPI_SOCKET=/dev/vaapi-helper/socket
+# umask 0 so the socket is world-connectable: the forge CONTAINER (a different uid) connects to it
+# through its /dev/vaapi-helper bind.
+UMask=0000
+ExecStartPre=/bin/mkdir -p /dev/vaapi-helper
+ExecStartPre=/bin/chmod 0777 /dev/vaapi-helper
+ExecStart=/opt/redroid-nvidia/vaapi-daemon/daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

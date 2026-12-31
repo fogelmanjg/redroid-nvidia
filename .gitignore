@@ -1,2 +1,5 @@
 # import-decode.sh output (imported decode artifact, not source)
 artifacts/
+
+# host VA-API daemon build output (binary, not source)
+host/vaapi-daemon/daemon
