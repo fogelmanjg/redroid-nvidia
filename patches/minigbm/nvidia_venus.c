@@ -140,6 +140,13 @@ static const uint32_t nvidia_venus_formats[] = {
 	DRM_FORMAT_ABGR16161616F,
 };
 
+/* Video formats, written by a decoder and sampled by GL. Not renderable. */
+static const uint32_t nvidia_venus_yuv_formats[] = {
+	DRM_FORMAT_NV12,
+	DRM_FORMAT_YVU420,
+	DRM_FORMAT_YVU420_ANDROID,
+};
+
 static int nvidia_venus_init(struct driver *drv)
 {
 	struct nvidia_venus_priv *priv = calloc(1, sizeof(*priv));
@@ -151,6 +158,11 @@ static int nvidia_venus_init(struct driver *drv)
 
 	drv_add_combinations(drv, nvidia_venus_formats, ARRAY_SIZE(nvidia_venus_formats),
 			     &LINEAR_METADATA, BO_USE_RENDER_MASK | BO_USE_SCANOUT | BO_USE_TEXTURE_MASK);
+
+	drv_add_combinations(drv, nvidia_venus_yuv_formats, ARRAY_SIZE(nvidia_venus_yuv_formats),
+			     &LINEAR_METADATA, BO_USE_TEXTURE_MASK | BO_USE_HW_VIDEO_DECODER |
+						   BO_USE_HW_VIDEO_ENCODER | BO_USE_SW_MASK |
+						   BO_USE_LINEAR);
 
 	return drv_modify_linear_combinations(drv);
 }
@@ -175,6 +187,23 @@ static int nvidia_venus_bo_create(struct bo *bo, uint32_t width, uint32_t height
 		flags |= VCMD_ALLOC_GPU_FLAG_MAPPABLE;
 	if (use_flags & BO_USE_SCANOUT)
 		flags |= VCMD_ALLOC_GPU_FLAG_SCANOUT;
+
+	/*
+	 * The host only allocates single-plane buffers. A planar one is asked for as plain bytes,
+	 * one row per luma line plus the room for chroma, and its layout is decided here.
+	 */
+	const bool planar = drv_num_planes_from_format(format) > 1;
+	const uint32_t bo_width = width, bo_height = height, bo_format = format;
+	const uint32_t luma_stride = ALIGN(width, 64);
+	if (planar) {
+		int ret = drv_bo_from_format(bo, luma_stride, 1, bo->meta.height, format);
+		if (ret)
+			return ret;
+		width = luma_stride;
+		height = DIV_ROUND_UP(bo->meta.total_size, luma_stride);
+		format = DRM_FORMAT_R8;
+		flags |= VCMD_ALLOC_GPU_FLAG_MAPPABLE;
+	}
 	VLOGE("bo_create %ux%u format=0x%08x use_flags=0x%llx -> alloc_flags=0x%x", width, height,
 	      format, (unsigned long long)use_flags, flags);
 
@@ -230,15 +259,17 @@ have_resp:;
 	uint32_t stride = d[1];
 	uint64_t modifier = d[3] | (uint64_t)d[4] << 32;
 
-	bo->meta.width = width;
-	bo->meta.height = height;
-	bo->meta.format = format;
+	bo->meta.width = bo_width;
+	bo->meta.height = bo_height;
+	bo->meta.format = bo_format;
 	bo->meta.tiling = 0;
-	bo->meta.num_planes = 1;
-	bo->meta.offsets[0] = 0;
-	bo->meta.strides[0] = stride;
-	bo->meta.sizes[0] = stride * height;
-	bo->meta.total_size = bo->meta.sizes[0];
+	if (!planar) {
+		bo->meta.num_planes = 1;
+		bo->meta.offsets[0] = 0;
+		bo->meta.strides[0] = stride;
+		bo->meta.sizes[0] = stride * height;
+		bo->meta.total_size = bo->meta.sizes[0];
+	}
 	bo->meta.format_modifier = modifier;
 	bo->meta.use_flags = use_flags;
 
@@ -332,8 +363,10 @@ static int nvidia_venus_bo_flush(struct bo *bo, struct mapping *mapping)
 static int nvidia_venus_resource_info(struct bo *bo, uint32_t strides[DRV_MAX_PLANES],
 				      uint32_t offsets[DRV_MAX_PLANES], uint64_t *format_modifier)
 {
-	strides[0] = bo->meta.strides[0];
-	offsets[0] = bo->meta.offsets[0];
+	for (size_t plane = 0; plane < bo->meta.num_planes; plane++) {
+		strides[plane] = bo->meta.strides[plane];
+		offsets[plane] = bo->meta.offsets[plane];
+	}
 	*format_modifier = bo->meta.format_modifier;
 	return 0;
 }

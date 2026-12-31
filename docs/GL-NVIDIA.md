@@ -77,6 +77,9 @@ keeps the guest udmabuf mapped (`dup` + `mmap`):
 All of this runs per-client in that fork's GL context, with these rules (31/12/2026; each one fixes a
 bug seen on a real instance):
 
+- **Video buffers (NV12, YV12)** are allocated by the guest gralloc as plain bytes with the planar layout
+  decided there (`patches/minigbm/nvidia_venus.c`). Mesa imports each plane as its own texture, so its
+  import cache is keyed by dma-buf *and* plane offset.
 - **The copy uses the buffer's own format.** It assumed 4 bytes per pixel, so an RGB565 window (CIFI)
   was read past its end and the renderer died with SIGSEGV; the app then aborted in
   `virgl_vtest_send_resource_create`.

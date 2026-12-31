@@ -83,7 +83,7 @@ struct virgl_hw_res {
    struct virgl_resource_cache_entry cache_entry;
 
    /* Set for a resource created from an imported dmabuf (host-side EGLImage).
-    * import_key is its dmabuf inode = its key in virgl_vtest_winsys.imported_bos,
+    * import_key is its dmabuf inode and plane offset = its key in virgl_vtest_winsys.imported_bos,
     * so the final unref can drop it from that dedup table. */
    bool imported;
    uint64_t import_key;

@@ -486,6 +486,8 @@ virgl_vtest_winsys_resource_create_from_handle(struct virgl_winsys *vws,
     * swapchain's handful of buffers map to a handful of host resources, reused. */
    struct stat st;
    uint64_t import_key = (fstat(fd, &st) == 0) ? (uint64_t)st.st_ino : 0;
+   /* The planes of a video buffer share the dmabuf and differ in the offset. */
+   import_key = import_key <= UINT32_MAX ? import_key << 32 | whandle->offset : 0;
 
    mtx_lock(&vtws->mutex);
 
