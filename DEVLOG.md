@@ -2641,3 +2641,132 @@ though the `ro.boot.use_redroid_c2=1` boot flag and `debug.stagefright.ccodec=4`
 set, and manually restarting `mediaswcodec` doesn't fix it either) — a new, real, unresolved finding,
 also deferred; AAC/FLAC still work, so audio isn't silently broken, just not Opus specifically in
 this combination.
+
+## 2026-12-28 — NVIDIA GL path works end to end: black screen root-caused and fixed (sampler-shadow); Venus path deprecated
+
+The Venus/Vulkan route above reached a rendered home screen but stalled on the RTX 4060 against
+NVIDIA driver-level bugs (Tier 5 corruption, the `vn_ring_submit_locked` prime-fence crash). This
+session a **different path — the Android guest's OpenGL over Mesa's `virgl` driver and the `vtest`
+protocol to a host `virgl_test_server` on the real NVIDIA driver — reached clean, uncorrupted 3D on
+the RTX 4060 for the first time.** That GL path is now the one this project maintains; Venus is kept
+for reference but deprecated.
+
+### Symptom
+
+On the GL path (SurfaceFlinger's GLES RenderEngine → mesa-virgl → vtest → host virglrenderer on an
+NVIDIA GPU), the screen came up **black**. Not a crash, not a boot failure: the guest composed
+frames, the host GL context reported no errors, fences signalled — and every sampled/presented
+surface was opaque black (`0xff000000`). This reproduced cleanly on an **RTX 4060** (Ada); the same
+stack had been clean on older NVIDIA silicon, which pointed at a driver/path interaction rather than
+a logic bug in the renderer.
+
+### Root cause
+
+Cross-process buffer sharing between the guest's producers (apps, HWUI) and the compositor goes
+through **udmabuf** — CPU system memory, **LINEAR** layout (modifier 0). The host imports each
+shared buffer as an **EGLImage** (`eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)`) and hands virglrenderer
+a GL texture backed by it. A faithful sampler test (sample a known pattern through both a native GL
+texture and a foreign udmabuf-linear EGLImage, compare bit-for-bit) isolated it:
+
+- **Native GL textures** (`glTexStorage`/`glTexImage`) sample **correctly**.
+- The **content itself** in the udmabuf is correct (CPU reads it fine).
+- A **foreign dma-buf EGLImage with LINEAR layout** samples (and renders) as **opaque black** on
+  this driver. `eglCreateImage` *succeeds* — the import is accepted; it's the sampling/rendering of
+  it that comes back black.
+
+NVIDIA's GL driver on this hardware does not land a foreign linear dma-buf EGLImage as a usable
+sampler source / render target. Because all cross-process sharing is linear udmabuf, *every*
+composited layer hit this — hence a fully black screen rather than partial corruption.
+
+### The fix — "sampler-shadow" (fix B)
+
+Stop sampling the foreign EGLImage. For every buffer imported with
+`(bind & (VIRGL_BIND_RENDER_TARGET | VIRGL_BIND_SAMPLER_VIEW)) && modifier == 0`, the host creates a
+**native GL texture** (a real GEM-backed texture the driver *does* render and sample) and keeps the
+guest's udmabuf mapped alongside it:
+
+- **Producer side:** render into the native texture, then **copy back** to the udmabuf
+  (`glGetTexImage`, with `DMA_BUF_IOCTL_SYNC`) so downstream consumers see the pixels.
+- **Consumer side (compositor):** **upload** the udmabuf into the native texture before the draw that
+  samples it, then sample the native texture — never the foreign EGLImage.
+
+Upload runs **before** command submission (both `submit_cmd` paths); copyback **after**. Pure sampler
+imports with a real tiled modifier still take the normal EGLImage path; only the linear-udmabuf case
+is shadowed. Resources release cleanly on unref (the shadow entry frees its mapping + fd; the native
+texture is destroyed by the renderer) — no leak, and none of the teardown crashes the EGLImage path
+used to have. The shadow table is bounded (`SHADOW_MAX = 32` live entries); a swapchain that ever
+kept more than that would need gralloc-identity dedup — a known future lever, not observed in use.
+
+### Host protocol surface
+
+Two vtest commands carry the GL path (the guest emits both on the GL socket; both are GL-path, **not**
+Venus/Vulkan):
+
+- **`VCMD_RESOURCE_IMPORT_EGLIMAGE` (46)** — import a dma-buf as a sampleable GL texture, carrying
+  full pixel layout (width/height/fourcc/stride/offset/modifier) so the host can build the EGLImage
+  (or, for linear, the shadow texture).
+- **`VCMD_RESOURCE_ALLOC_GPU` (41)** — the guest gralloc (minigbm) allocating window buffers *native
+  to the compositing GPU*, with a per-context allocation rate limit on the host side.
+
+### Guest side (mesa-virgl)
+
+The guest is desktop Mesa 25.0.7's `virgl` Gallium driver, cross-compiled for Android (both ABIs,
+x86_64 + i686), talking vtest over a Unix socket. Its winsys was extended to import a guest dma-buf as
+a host resource (`virgl_vtest_winsys_resource_create_from_handle`), passing the fd over `SCM_RIGHTS`
+and emitting `VCMD_RESOURCE_IMPORT_EGLIMAGE` (46); an earlier bind fix (a composited layer arrives as
+`RENDER_TARGET | SAMPLER_VIEW`, not sampler-only) was necessary but not sufficient on its own. Buffer
+allocation is the guest gralloc (minigbm), which emits `VCMD_RESOURCE_ALLOC_GPU` (41) and
+`VCMD_SYNC_EXPORT_SYNC_FILE` (39) — both GL-path, sent by gralloc, not Venus. See `patches/mesa-gl/`.
+
+### Venus/Vulkan path — deprecated, kept for reference
+
+Venus was a real result and stays clean on a GTX 1050 Ti (Pascal), but on the RTX 4060 (Ada) it hit
+two NVIDIA driver-level walls that are not this project's code: the Tier 5 texture corruption (Skia's
+`RenderEngine` hardcoding `VK_IMAGE_TILING_OPTIMAL`) and a `SIGABRT` in `vn_ring_submit_locked` from
+an open NVIDIA kernel-driver "prime fence" bug that reproduces across driver branches. The GL path
+routes around both. The Venus tiers, patches (`patches/mesa`, the Venus bits of `patches/minigbm`)
+and this history are retained; Venus may be revisited if those upstream bugs are fixed, or for a
+Vulkan-only need.
+
+### Validation
+
+On an RTX 4060 host: clean boot, launcher renders real (wallpaper, widgets, nav bar), and — for the
+first time on this path/hardware — **real, uncorrupted 3D** (SuperTuxKart, native x86_64, running to
+steady-state gameplay).
+
+A late smoke-test of the diagnostics-stripped build caught a classification bug worth recording: the
+vtest dispatch table is **indexed by command id**, so a removed handler leaves a `NULL` slot that the
+guest hits as `COMMAND_UNEXPECTED` — which, when the guest is its gralloc allocating buffers, cascades
+into a SurfaceFlinger crash-loop. `ALLOC_GPU` (41) had been mis-filed as Venus and dropped; it is
+squarely GL-path (gralloc). Lesson: split the host surface by *who emits it*, not by which backend it
+superficially resembles. (Verified in the guest source: mesa-virgl and gralloc emit 39/41/46 and the
+standard virgl commands; 42/43/44 — timeline/semaphore — are Venus-only.)
+
+### Cost and honest tradeoffs
+
+The shadow is correct but not free: the copyback is a blocking GPU→CPU readback. Measured on native
+x86-64 gameplay at the validated resolution, steady-state cost is on the order of **~3 ms and ~15 MB
+per frame per instance** (upload + copyback), bounded to the *active* buffers — a single-digit-ms
+slice of a 60 fps budget, dominated by the blocking readback. It scales per instance, so a busy host
+with many instances is where it matters. The real structural cost is that a frame bounces
+GPU→CPU→GPU to cross the process boundary (linear udmabuf is CPU-visible by construction). Clear
+levers, roughly in order, none blocking today:
+
+1. **Dirty-skip** — don't copy back unchanged buffers.
+2. **Async PBO readback** — hide the readback latency instead of blocking.
+3. **Tiled cross-process sharing** — avoid the linear round-trip entirely (needs a matching guest change).
+4. **All-on-GPU to the encoder** — keep the frame on the GPU and feed NVENC directly (encode is
+   already hardware/NVENC in the pipeline).
+
+### Packaging and credit
+
+The stack is vendored in this repo: [`docs/GL-NVIDIA.md`](docs/GL-NVIDIA.md) (architecture, root
+cause, fix, wiring, limits), [`patches/mesa-gl/`](patches/mesa-gl/) (guest, Mesa 25.0.7) and
+[`patches/virglrenderer-gl/`](patches/virglrenderer-gl/) (host: the clean patch vs virglrenderer
+`a000871c`, the `vtest_gpu_alloc` sources, and validated prebuilt binaries). It is consumed by
+redroid-forge as a first-class `gl-nvidia` mode (sibling of the venus3d module), reusing the
+per-instance socket mount.
+
+**Credit:** built with Claude (Anthropic) — direction and decisions by the maintainer, implementation
+largely Claude's. The root cause, fix B (sampler-shadow) and the live RTX 4060 validation came out of
+paired human + Claude debugging sessions (a guest-side and a host-side half).
