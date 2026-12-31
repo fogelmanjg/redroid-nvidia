@@ -3,7 +3,7 @@
 **This is the path that works on NVIDIA.** It is the sibling of the Venus/Vulkan guest patch in
 [`../mesa/`](../mesa/), which is now **deprecated** (see the repo README): NVIDIA never landed a
 usable Venus-over-vtest path, but the **OpenGL-over-virgl/vtest** path below does — validated end
-to end with real 3D (SuperTuxKart, native x86_64) on an RTX 4060, clean textures, no black screen.
+to end with real 3D on a GTX 1050 Ti and an RTX 4060, clean textures, no black screen.
 
 ## What this is
 

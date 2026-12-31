@@ -7,7 +7,7 @@ Host side of the working NVIDIA GL path. The daemon (`virgl_test_server` +
 **✅ Validated live on an RTX 4060 (2026-12-28):** boots `boot_completed=1`, SurfaceFlinger running,
 `0` `COMMAND_UNEXPECTED`, `vtest_gpu_alloc` allocating on the 4060, launcher renders real (wallpaper
 + Google widget + nav bar, no corruption) — plus the earlier full-session 3D validation
-(SuperTuxKart native, clean). Full rationale in [`../../docs/GL-NVIDIA.md`](../../docs/GL-NVIDIA.md).
+(SuperTuxKart native, clean). Also on a GTX 1050 Ti (2026-12-31): a 3D game at about 60 fps. Full rationale in [`../../docs/GL-NVIDIA.md`](../../docs/GL-NVIDIA.md).
 
 Two additions on top of upstream virglrenderer (base in [`BASE`](BASE) = `a000871c`,
 `virglrenderer-1.3.0-84`, SONAME `libvirglrenderer.so.1.11.0`):

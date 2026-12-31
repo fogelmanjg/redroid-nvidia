@@ -6,7 +6,7 @@ encode.
 
 ## Use it
 
-The easy way is [redroid-forge](https://github.com/fogelmanjg/redroid-forge) 1.7.0-rc.2 or later, where
+The easy way is [redroid-forge](https://github.com/fogelmanjg/redroid-forge) 1.7.0-rc.3 or later, where
 these are the `gl-nvidia`, `hwdec` and `nvenc` modules. From its folder, one command downloads the files
 of this project, verifies them and installs the three host services:
 
@@ -46,8 +46,8 @@ project started with.** The Android guest's OpenGL runs over Mesa's **virgl** dr
 **vtest** protocol to a host `virgl_test_server` that renders on the real NVIDIA stack; a host-side
 fix ("fix B", GEM sampler-shadow) works around a symmetric NVIDIA limitation where a foreign,
 LINEAR-layout dma-buf `EGLImage` neither renders into nor samples correctly (it returns black).
-Validated live on an **RTX 4060**: boots `gpuMode=host`, SurfaceFlinger renders real, and
-**SuperTuxKart (native x86_64) runs clean 3D gameplay — no black screen, no texture corruption**.
+Tested on two very different generations, a **GTX 1050 Ti** (Pascal) and an **RTX 4060** (Ada): Android
+boots with `gpuMode=host` and real games run with a correct picture.
 This is the path the project maintains; full architecture, root-cause and fix in
 [docs/GL-NVIDIA.md](docs/GL-NVIDIA.md), patches under [patches/mesa-gl](patches/mesa-gl/) (guest)
 and [patches/virglrenderer-gl](patches/virglrenderer-gl/) (host).
@@ -68,9 +68,18 @@ is complete in one place — see [`scripts/import-decode.sh`](scripts/import-dec
 [`docs/DECODE-IMPORT.md`](docs/DECODE-IMPORT.md).
 **Hardware video encode (NVENC)** runs via a host daemon (`nvenc_scm_daemon`) on the same card.
 
-The three work together in one instance on the RTX 4060 (31/12/2026): a game, H.264, HEVC and VP9 videos
-decoded by the card, and screen recording through NVENC. The GL path copies buffers through the CPU, which
-costs performance; removing that copy is future work.
+**The three work together in one instance, on both cards** (31/12/2026, Debian 13, Android 15): a game, screen
+recording through NVENC, and H.264, HEVC and VP9 videos decoded by the card. The generations in between and the
+RTX 50 series are expected to work, but nobody has tried them yet. Cards older than the GTX 10 series are untested.
+
+Known limits:
+
+- The GL path copies buffers through the CPU, which costs performance. Removing that copy is future work.
+- In redroid-forge, apps that use Android's basic player (the Gallery, for example) still decode in software
+  ([redroid-forge #132](https://github.com/fogelmanjg/redroid-forge/issues/132)): the hardware decoding tests above
+  needed a manual change to the codec list. Videos larger than the instance's decode limit, such as 1080p on a
+  600x1000 screen, also go to software.
+- Android 15 only.
 
 ## Pre-existing footguns (worth checking before you start)
 
@@ -95,7 +104,7 @@ expected and what came of it; DEVLOG.md and, where one exists, a `patches/*/READ
 real story. ⭐ marks the highest-leverage checkpoint.
 
 > **Note:** the tiers below chart the original **Venus/Vulkan** route (now deprecated — see
-> "Current status"). The **GL/virgl/vtest** path that actually delivers clean 3D on the RTX 4060 is
+> "Current status"). The **GL/virgl/vtest** path that actually delivers clean 3D is
 > described in "Current status" and [docs/GL-NVIDIA.md](docs/GL-NVIDIA.md); it reaches Tier 5's goal
 > (real 3D end to end) by a different mechanism than these tiers assumed.
 
@@ -106,16 +115,19 @@ real story. ⭐ marks the highest-leverage checkpoint.
 - [x] **Tier 4 — ⭐ Real integration — booted to the Android home screen with real NVIDIA GPU acceleration through Venus, for the first time.** Wrote a real minigbm backend (`nvidia_venus.c`) and hand-ported `waydroid-nvidia`'s own guest-side Mesa patches. Several independent bugs found along the way (a raw-fd-vs-GEM-handle bug, two missing Venus guest capabilities, a 32-bit ABI truncation). → [patches/mesa/README.md](patches/mesa/README.md), [patches/minigbm/README.md](patches/minigbm/README.md), DEVLOG 2026-09-22/24
 - [x] **Tier 5 — Confirm real 3D acceleration end to end. ✅ Achieved via the GL path** (SuperTuxKart clean on the RTX 4060 — see "Current status" and [docs/GL-NVIDIA.md](docs/GL-NVIDIA.md)). **The Venus route below stalled here on RTX-4060 driver-level bugs, not this project's code:** renders correctly, one CPU-readback corruption bug not fixed, plus a separate real crash on the RTX 4060 specifically. Root-caused the corruption to Skia's `RenderEngine` hardcoding `VK_IMAGE_TILING_OPTIMAL`, so a CPU reader sees the driver's real tiled layout as if it were linear — the direct fixes tried both made it worse for independent reasons, the real fix (a separate untiling copy step) isn't implemented. **Shelved in favor of Tier 7**: NVENC reads the tiled surface directly and never hits this path. **A second, unrelated issue on the RTX 4060**: `surfaceflinger` can abort outright (`SIGABRT` in `vn_ring_submit_locked`) when a new `AHardwareBuffer` gets queried for Vulkan properties (e.g. `scrcpy`'s own pointer surface) — root-caused to a real NVIDIA kernel driver assertion failure (`gpu_vaspace.c`/`dmaAllocMapping_GM107`), confirmed as a known, currently-open upstream bug (not fixed as of driver 610.57.04, per NVIDIA's own `open-gpu-kernel-modules` issue tracker) and reproduces identically on two different driver branches (595.91.07 and 580.105.08) — not specific to one driver version as first assumed. Doesn't reproduce on the GTX 1050 Ti. → DEVLOG 2026-09-24/27
 - [x] **Tier 6 — Hardware video decode. Closed by reference (2026-09-27), now shipped by import (2026-12-30)**: the same VA-API mechanism [redroid-hwenc](https://github.com/fogelmanjg/redroid-hwenc)'s own daemon already speaks for AMD/Intel encode, with NVIDIA folded in as a fourth GPU rather than duplicated here — fully integrated (daemon dispatch + a real `c2.hardware.decoder.h264` component) and verified bit-exact. It is no longer only referenced: a redroid-nvidia release now **imports** the decode artifact from redroid-hwenc and ships it as `nvdec`, so an NVIDIA bundle is complete in one place (see [`scripts/import-decode.sh`](scripts/import-decode.sh), [`docs/DECODE-IMPORT.md`](docs/DECODE-IMPORT.md)). → [redroid-hwenc's DEVLOG](https://github.com/fogelmanjg/redroid-hwenc/blob/main/DEVLOG.md), 2026-09-27 entries
-- [ ] **Tier 7 — ⭐ Hardware video encode (NVENC). Correct, decodable output confirmed end to end on real hardware, from both a synthetic buffer and a real captured Android frame; one open item left, and it's a driver limitation, not this project's bug.** A host-side daemon design like redroid-hwenc's, but through CUDA's external-memory interop (NVENC isn't VA-API) instead of a plain dma-buf import — including a new vtest command (`VCMD_ENCODE_RESOURCE`) so the daemon needs zero changes to Venus's own resource-creation code, and an `SCM_RIGHTS` transport (mirroring redroid-hwenc's own daemon) for buffers Venus never allocated, like a real `Surface` capture. `c2.hardware.encoder.h264 (hw)` now appears in a real `scrcpy --list-encoders` run and produces a correctly positioned, correctly colored, `ffprobe`-valid recording. **What's left**: a low-severity scanline-dropout artifact on the RTX 4060 specifically, root-caused to a real driver-level limitation — a "prime fence" import failure that also affects Android's own compositor independent of NVENC — confirmed **absent** on a GTX 1050 Ti. Retested on driver 580.105.08 (2026-09-27): same class of RTX-4060-only crash reproduces (see Tier 5's own updated entry) — this is a known, currently-open NVIDIA driver bug (not this project's own code), confirmed via NVIDIA's own issue tracker and developer forum; the one publicly-confirmed workaround (Resizable BAR) is already applied here at its maximum and doesn't help. Next untried candidate is driver branch 590. → [patches/virglrenderer/README.md](patches/virglrenderer/README.md), [patches/codec2/README.md](patches/codec2/README.md), [patches/nvenc-daemon/README.md](patches/nvenc-daemon/README.md), DEVLOG 2026-09-25/27
+- [x] **Tier 7 — ⭐ Hardware video encode (NVENC). ✅ Works on the GTX 1050 Ti and the RTX 4060 together with the GL path** (31/12/2026, see "Current status"). **The rest of this entry is about the Venus route**, where correct, decodable output was confirmed end to end from both a synthetic buffer and a real captured Android frame. A host-side daemon design like redroid-hwenc's, but through CUDA's external-memory interop (NVENC isn't VA-API) instead of a plain dma-buf import — including a new vtest command (`VCMD_ENCODE_RESOURCE`) so the daemon needs zero changes to Venus's own resource-creation code, and an `SCM_RIGHTS` transport (mirroring redroid-hwenc's own daemon) for buffers Venus never allocated, like a real `Surface` capture. `c2.hardware.encoder.h264 (hw)` now appears in a real `scrcpy --list-encoders` run and produces a correctly positioned, correctly colored, `ffprobe`-valid recording. **What was left there**: a low-severity scanline-dropout artifact on the RTX 4060 specifically (not seen in the GL-path tests), root-caused to a real driver-level limitation — a "prime fence" import failure that also affects Android's own compositor independent of NVENC — confirmed **absent** on a GTX 1050 Ti. Retested on driver 580.105.08 (2026-09-27): same class of RTX-4060-only crash reproduces (see Tier 5's own updated entry) — this is a known, currently-open NVIDIA driver bug (not this project's own code), confirmed via NVIDIA's own issue tracker and developer forum; the one publicly-confirmed workaround (Resizable BAR) is already applied here at its maximum and doesn't help. Next untried candidate is driver branch 590. → [patches/virglrenderer/README.md](patches/virglrenderer/README.md), [patches/codec2/README.md](patches/codec2/README.md), [patches/nvenc-daemon/README.md](patches/nvenc-daemon/README.md), DEVLOG 2026-09-25/27
 
 Even if it doesn't go further, each tier on its own is a publishable contribution.
 
 ## Hardware compatibility
 
-| GPU | Architecture | 3D accel (Tier 4/5) | NVENC encode (Tier 7) | Notes |
-|---|---|---|---|---|
-| GTX 1050 Ti | Pascal | Boots, renders | Correct, clean | Reference for "clean" — neither Tier 5's corruption nor Tier 7's driver artifact reproduce here. Re-confirmed live 2026-11-09. |
-| RTX 4060 | Ada Lovelace | **Clean via GL path (fix B)** — Venus route: renders, Tier 5 corruption | Correct, one open artifact | GL path (virgl/vtest + fix B) renders clean 3D here — see "Current status" / [docs/GL-NVIDIA.md](docs/GL-NVIDIA.md). The Venus-route open items are the *same* NVIDIA driver-level limitation ("prime fence" import, driver 595.91.07) — see Tier 5/7. |
+| GPU | Architecture | 3D (GL path) | Encode (NVENC) | Decode (NVDEC) | Older Venus route |
+|---|---|---|---|---|---|
+| GTX 1050 Ti | Pascal | Works | Works | Works: H.264, HEVC, VP9 | Clean |
+| RTX 4060 | Ada Lovelace | Works | Works | Works: H.264, HEVC, VP9 | Texture corruption and crashes from an NVIDIA driver bug (Tier 5/7) |
+
+Tested on 31/12/2026 with Debian 13 and Android 15, in redroid-forge 1.7.0 (rc.2 with one later fix on the GTX
+1050 Ti; rc.1 to rc.3 on the RTX 4060). Decode has the limits listed in "Current status".
 
 ## Why a separate repo
 
@@ -129,8 +141,8 @@ public, document the real process — including the dead ends — as it happens.
 ## Contributing
 
 Same as redroid-hwenc: no CLA, no friction, plain Apache-2.0. If you've got NVIDIA hardware and
-want to help — more GPU generations/driver versions for the compatibility table, chasing the RTX
-4060's remaining driver-level artifact, or even the native `gpuMode=host` boot crash this project
+want to help — more GPU generations/driver versions for the compatibility table (RTX 20, 30 and 50 above all),
+or even the native `gpuMode=host` boot crash this project
 ended up routing around instead of fixing directly — a PR or an issue comment is worth more than
 asking for permission first.
 

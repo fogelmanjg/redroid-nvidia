@@ -3,6 +3,9 @@
 > **Since 31/12/2026** the component is named `c2.nvenc.encoder.h264` and its store registers as
 > `IComponentStore/default1`, so it can share an instance with redroid-hwenc's VA-API service
 > (hardware decode). The names in the history below are the earlier ones.
+>
+> The encoder works from a real app (screen recording, scrcpy) on a GTX 1050 Ti and an RTX 4060. Where the text below
+> says "not yet tested" or "not yet confirmed", it describes the state on the day it was written.
 
 A real `C2Component` for `c2.hardware.encoder.h264`, wired to redroid-nvidia's own
 `VCMD_ENCODE_RESOURCE` (host-side NVENC — see [`../virglrenderer/README.md`](../virglrenderer/README.md)

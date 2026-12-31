@@ -70,9 +70,12 @@ component (see redroid-hwenc's README and redroid-forge `docs/HW-MEDIA-TOPOLOGY.
 updates, re-run `install.sh` to rebuild and restart. Nothing NVIDIA-specific is forked here; this is
 only the host packaging of the shared component.
 
-## Known caveat (RTX 4060)
+## What was tested
 
-`nvidia-vaapi-driver` has a documented, currently-unfixed decode issue seen on the RTX 4060 (also
-noted in the forge's `hwdec` module). A decoder component instantiates cleanly, but heavy decode may
-misbehave; the safe fallback is leaving `nvdec` off there. Not reproduced at boot-level component
-creation during validation.
+On 31/12/2026, on a GTX 1050 Ti and an RTX 4060 (Debian 13, Android 15): H.264, HEVC and VP9 files up to 720p play
+with a correct picture through this daemon. An earlier version of this page advised leaving `nvdec` off on the
+RTX 4060; that no longer applies.
+
+By default, apps that use Android's basic player still pick the software decoder
+([redroid-forge #132](https://github.com/fogelmanjg/redroid-forge/issues/132)); those tests changed the codec list by
+hand to use the hardware one. Videos larger than the instance's decode limit also go to software.

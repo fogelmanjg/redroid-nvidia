@@ -1,6 +1,6 @@
 # NVIDIA 3D on redroid — the GL / virgl / vtest path
 
-**Status: working, validated end to end on an RTX 4060.** Real 3D (SuperTuxKart, native x86_64),
+**Status: working, validated end to end on a GTX 1050 Ti and an RTX 4060** (31/12/2026). Real 3D games,
 clean textures, no black screen. This is the path redroid-nvidia maintains. The Venus/Vulkan path
 (`patches/mesa/`, `patches/minigbm`'s Venus bits) is **deprecated** — kept for reference, not
 maintained — because NVIDIA never landed a usable Venus-over-vtest path (see the repo README and
@@ -101,7 +101,7 @@ GEM-shadow-for-render-target design was fix B's precursor.
 
 ## Forge wiring
 
-The forge (redroid-forge **1.2.0**, privileged) reuses the **venus3d module's socket plumbing** —
+The forge (redroid-forge **1.7**, the privileged line) reuses the **venus3d module's socket plumbing** —
 it bind-mounts the daemon socket into the guest at the venus path:
 
 ```
@@ -110,7 +110,7 @@ it bind-mounts the daemon socket into the guest at the venus path:
 
 So the same per-instance mount that venus3d used now carries the GL daemon. In the forge this is
 exposed as a **`gl-nvidia` mode** (first-class, sibling of `venus3d`); see redroid-forge for the
-module side. The 1.7.x privileged line of redroid-forge is what integrates this.
+module side.
 
 ## Deploy (host side)
 

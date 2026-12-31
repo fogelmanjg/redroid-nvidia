@@ -23,7 +23,7 @@
 #
 # Env:
 #   REDROID_HWENC_SRC_DIR      local redroid-hwenc artifact tree to copy from (preferred today).
-#   REDROID_HWENC_RELEASE_TAG  redroid-hwenc release tag to download (e.g. v1.0.0); needs `gh`.
+#   REDROID_HWENC_RELEASE_TAG  redroid-hwenc release tag to download (e.g. v0.4.0); needs `gh`.
 #   REDROID_HWENC_REPO         GitHub repo for the release path (default fogelmanjg/redroid-hwenc).
 #
 # Output:
