@@ -1,0 +1,2 @@
+virglrenderer @ gitlab.freedesktop.org/virgl/virglrenderer.git
+git base: virglrenderer-1.3.0-84-ga000871c (SONAME libvirglrenderer.so.1.11.0)
