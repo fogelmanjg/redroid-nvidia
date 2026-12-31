@@ -1,14 +1,28 @@
 # redroid-nvidia
 
 Getting [redroid](https://github.com/remote-android/redroid-doc) (Android running in a Docker
-container) to actually use an NVIDIA GPU — real 3D acceleration and hardware video decode first,
-hardware video encode after that.
+container) to use an NVIDIA GPU: real 3D acceleration, hardware video decode and hardware video
+encode.
+
+## Use it
+
+The easy way is [redroid-forge](https://github.com/fogelmanjg/redroid-forge) 1.7.0-rc.2 or later, where
+these are the `gl-nvidia`, `hwdec` and `nvenc` modules. From its folder, one command downloads the files
+of this project, verifies them and installs the three host services:
+
+```bash
+scripts/setup-modules.sh nvidia
+```
+
+To use them somewhere else, the files are in the
+[releases](https://github.com/fogelmanjg/redroid-nvidia/releases) and the services in [host/](host/).
+Android 15 only.
 
 ## The problem
 
 This is the sibling project to [redroid-hwenc](https://github.com/fogelmanjg/redroid-hwenc), which
-adds hardware H.264 encode (via VA-API) to redroid on AMD and Intel — confirmed working end to end
-on both vendors. That project could start from a real foundation: `gpuMode=host` (GPU-accelerated
+adds hardware video encode on AMD and Intel, and decode on every vendor, to redroid (via VA-API).
+That project could start from a real foundation: `gpuMode=host` (GPU-accelerated
 rendering via Mesa) already works on AMD/Intel, so the work was specifically about wiring hardware
 *encode* on top of that.
 
@@ -53,6 +67,10 @@ decodes through `nvidia-vaapi-driver` / NVDEC). It is not re-built here: a redro
 is complete in one place — see [`scripts/import-decode.sh`](scripts/import-decode.sh) and
 [`docs/DECODE-IMPORT.md`](docs/DECODE-IMPORT.md).
 **Hardware video encode (NVENC)** runs via a host daemon (`nvenc_scm_daemon`) on the same card.
+
+The three work together in one instance on the RTX 4060 (31/12/2026): a game, H.264, HEVC and VP9 videos
+decoded by the card, and screen recording through NVENC. The GL path copies buffers through the CPU, which
+costs performance; removing that copy is future work.
 
 ## Pre-existing footguns (worth checking before you start)
 
