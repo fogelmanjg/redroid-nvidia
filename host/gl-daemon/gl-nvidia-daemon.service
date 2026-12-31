@@ -1,0 +1,23 @@
+[Unit]
+Description=redroid-forge GL renderer daemon (gl-nvidia module, NVIDIA host)
+Documentation=https://github.com/fogelmanjg/redroid-nvidia/blob/main/docs/GL-NVIDIA.md
+After=network.target
+# The forge binds the socket FILE into each instance. If Docker starts an instance while the
+# socket is missing, it creates a DIRECTORY with that name and no instance can start any more.
+# So: come up before Docker, and only count as started once the socket exists (ExecStartPost).
+Before=docker.service
+
+[Service]
+Environment=LD_LIBRARY_PATH=/opt/redroid-nvidia/gl-daemon
+# umask 0 so the socket is world-connectable: guest processes run as other uids.
+UMask=0000
+ExecStartPre=/bin/mkdir -p /dev/nvenc-helper
+# Clears that leftover directory. rmdir only ever removes an empty one.
+ExecStartPre=/bin/sh -c 'S=/dev/nvenc-helper/virgl-gl.sock; if [ -d "$S" ]; then rmdir "$S"; else rm -f "$S"; fi'
+ExecStart=/opt/redroid-nvidia/gl-daemon/virgl_test_server --multi-clients --use-egl-surfaceless --rendernode /dev/dri/renderD128 --socket-path /dev/nvenc-helper/virgl-gl.sock
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 50); do [ -S /dev/nvenc-helper/virgl-gl.sock ] && exit 0; sleep 0.2; done; echo "socket did not appear" >&2; exit 1'
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

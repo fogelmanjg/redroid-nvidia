@@ -487,12 +487,6 @@ virgl_vtest_winsys_resource_create_from_handle(struct virgl_winsys *vws,
    struct stat st;
    uint64_t import_key = (fstat(fd, &st) == 0) ? (uint64_t)st.st_ino : 0;
 
-   /* DEBUG: do render-target window buffers come through the import path? */
-   if (templ->bind & VIRGL_BIND_RENDER_TARGET)
-      fprintf(stderr, "vtest: IMPORT RT %ux%u bind=0x%x ino=%llu\n",
-              templ->width0, templ->height0, templ->bind,
-              (unsigned long long)import_key);
-
    mtx_lock(&vtws->mutex);
 
    if (import_key) {
@@ -533,10 +527,8 @@ virgl_vtest_winsys_resource_create_from_handle(struct virgl_winsys *vws,
    res->format = templ->format;
    res->width = templ->width0;
    res->height = templ->height0;
-   /* The real storage lives on the host (host-side EGLImage); there is no
-    * guest shadow. Report the plane-0 byte size so virgl's storage-size check
-    * (virgl_resource.c) sees enough backing and does not force the staging
-    * path for a texture we only ever sample. */
+   /* The real storage lives on the host; there is nothing to map here
+    * (imports_unmappable). */
    res->size = (uint64_t)whandle->stride * templ->height0;
    res->ptr = NULL;
 
@@ -808,6 +800,18 @@ static int virgl_vtest_winsys_submit_cmd(struct virgl_winsys *vws,
    if (fence && ret == 0)
       *fence = virgl_vtest_fence_create(vws);
 
+   /* Shared buffers have no implicit sync here and we export no fence fds, so
+    * the other side (SurfaceFlinger, the encoder) reads a buffer as soon as it is
+    * queued. Return only when the host is done with it, or an older frame shows:
+    * the host handles commands in order, so any round trip will do. */
+   for (int i = 0; i < cbuf->cres; i++) {
+      if (cbuf->res_bo[i]->imported) {
+         virgl_vtest_busy_wait(vtws, cbuf->res_bo[i]->res_handle,
+                               VCMD_BUSY_WAIT_FLAG_WAIT);
+         break;
+      }
+   }
+
    virgl_vtest_release_all_res(vtws, cbuf);
    cbuf->base.cdw = 0;
    mtx_unlock(&vtws->mutex);
@@ -1005,6 +1009,7 @@ virgl_vtest_winsys_wrap(struct sw_winsys *sws)
    vtws->base.fence_wait = virgl_fence_wait;
    vtws->base.fence_reference = virgl_fence_reference;
    vtws->base.supports_fences =  0;
+   vtws->base.imports_unmappable = true;
    vtws->base.supports_encoded_transfers = (vtws->protocol_version >= 2);
    vtws->base.supports_coherent = 1;
 

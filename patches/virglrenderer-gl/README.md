@@ -25,8 +25,8 @@ Two additions on top of upstream virglrenderer (base in [`BASE`](BASE) = `a00087
 |------|------|
 | `fixB-gl-import.patch` | `git diff` vs `a000871c` — 9 files, GL-only (no diagnostic scaffolding, no Venus) |
 | `files/vtest/vtest_gpu_alloc.{c,h}` | project source the patched `meson.build` references but does not create (not upstream) |
-| `bin/virgl_test_server` | prebuilt, **validated** server — sha256 `859558f8…` |
-| `bin/libvirglrenderer.so.1.11.0` | prebuilt, **validated** lib — sha256 `a71310c7…` |
+| `bin/virgl_test_server` | prebuilt, **validated** server — sha256 `096474ff…` |
+| `bin/libvirglrenderer.so.1.11.0` | prebuilt, **validated** lib — sha256 `6af1fcb4…` |
 
 ## Build
 
@@ -54,14 +54,10 @@ The vtest dispatch table is indexed by command id; the NVIDIA path added command
 
 Removing `41` once left a NULL dispatch slot and crash-looped SurfaceFlinger (the guest *does* send
 it). The dispatch itself is NULL-safe (`if (dispatch == NULL) return COMMAND_UNEXPECTED`), so the
-crash was SF reacting to the rejected alloc, not the daemon. This patch keeps `39/41/46`; the two
-`[SHADOW]` `fprintf` that remain fire only on real error paths (shadow table full / `dup`+`mmap`
-failure), not as diagnostics.
+crash was SF reacting to the rejected alloc, not the daemon. This patch keeps `39/41/46`.
 
-The shadow table is bounded at `SHADOW_MAX = 32` live entries and frees itself as the guest unrefs
-resources (`shadow_unregister`), so it leaks nothing — see the `SHADOW_MAX` caveat in
-[`../../docs/GL-NVIDIA.md`](../../docs/GL-NVIDIA.md) for the one future scenario (a swapchain with
->32 live shadow buffers) where gralloc-identity dedup would be the fix.
+Each imported buffer owns its shadow texture and mapping and frees both when the guest drops it; there is
+no limit on how many can be live.
 
 ## Credit
 

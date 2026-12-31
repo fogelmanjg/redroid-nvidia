@@ -1,8 +1,8 @@
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index c82b916d..1c7e6068 100644
+index c82b916d..71a86e20 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -135,6 +135,71 @@ int virgl_renderer_resource_import_eglimage(struct virgl_renderer_resource_creat
+@@ -135,6 +135,70 @@ int virgl_renderer_resource_import_eglimage(struct virgl_renderer_resource_creat
     return virgl_renderer_resource_create_internal(args, NULL, 0, image);
  }
  
@@ -48,53 +48,126 @@ index c82b916d..1c7e6068 100644
 +   return 0;
 +}
 +
-+/* FIX (b): copyback — lee el shadow RT (textura GL) a dst (mmap del udmabuf). */
-+int virgl_renderer_resource_readback_shadow(uint32_t res_handle, void *dst,
-+                                            uint32_t dst_stride_bytes)
++int virgl_renderer_resource_set_shadow(uint32_t res_handle, int fd, void *map,
++                                       size_t map_size, uint32_t offset, uint32_t stride)
 +{
 +   struct virgl_resource *res = virgl_resource_lookup(res_handle);
 +   if (!res || !res->pipe_resource)
-+      return -EINVAL;
-+   vrend_renderer_readback_shadow((struct vrend_resource *)res->pipe_resource,
-+                                  dst, dst_stride_bytes);
-+   return 0;
++      return EINVAL;
++   return vrend_renderer_resource_set_shadow((struct vrend_resource *)res->pipe_resource,
++                                             fd, map, map_size, offset, stride);
 +}
 +
-+int virgl_renderer_resource_upload_shadow(uint32_t res_handle, const void *src,
-+                                          uint32_t src_stride_bytes)
++void virgl_renderer_shadow_begin(void)
 +{
-+   struct virgl_resource *res = virgl_resource_lookup(res_handle);
-+   if (!res || !res->pipe_resource)
-+      return -EINVAL;
-+   vrend_renderer_upload_shadow((struct vrend_resource *)res->pipe_resource,
-+                                src, src_stride_bytes);
-+   return 0;
++   if (state.vrend_initialized)
++      vrend_renderer_shadow_begin();
++}
++
++void virgl_renderer_shadow_flush(void)
++{
++   if (state.vrend_initialized)
++      vrend_renderer_shadow_flush();
 +}
 +
  void virgl_renderer_resource_set_priv(uint32_t res_handle, void *priv)
  {
     struct virgl_resource *res = virgl_resource_lookup(res_handle);
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index f59dd9a3..7e2517ea 100644
+index f59dd9a3..889a2030 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
-@@ -277,6 +277,11 @@ typedef void (*virgl_log_callback_type) (enum virgl_log_level_flags log_level,
+@@ -277,6 +277,13 @@ typedef void (*virgl_log_callback_type) (enum virgl_log_level_flags log_level,
  
  VIRGL_EXPORT int virgl_renderer_resource_create(struct virgl_renderer_resource_create_args *args, struct iovec *iov, uint32_t num_iovs);
  VIRGL_EXPORT int virgl_renderer_resource_import_eglimage(struct virgl_renderer_resource_create_args *args, void *image);
 +/* FIX (b): crea un RT como textura GL propia (GEM) en vez de EGLImage de udmabuf. */
 +VIRGL_EXPORT int virgl_renderer_resource_create_shadow(struct virgl_renderer_resource_create_args *args);
-+/* FIX (b): copyback CPU del shadow RT (textura GL) al mmap del udmabuf (dst), con padding por fila. */
-+VIRGL_EXPORT int virgl_renderer_resource_readback_shadow(uint32_t res_handle, void *dst, uint32_t dst_stride_bytes);
-+VIRGL_EXPORT int virgl_renderer_resource_upload_shadow(uint32_t res_handle, const void *src, uint32_t src_stride_bytes);
++/* Attach the dma-buf behind a shadow resource. On success (0) the resource owns fd and map. */
++VIRGL_EXPORT int virgl_renderer_resource_set_shadow(uint32_t res_handle, int fd, void *map, size_t map_size, uint32_t offset, uint32_t stride);
++/* Call before and after each command submission. */
++VIRGL_EXPORT void virgl_renderer_shadow_begin(void);
++VIRGL_EXPORT void virgl_renderer_shadow_flush(void);
  VIRGL_EXPORT void virgl_renderer_resource_unref(uint32_t res_handle);
  
  VIRGL_EXPORT void virgl_renderer_resource_set_priv(uint32_t res_handle, void *priv);
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 2e289335..83297e23 100644
+index 2e289335..d47007a3 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -8675,7 +8675,11 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+@@ -25,6 +25,10 @@
+ #include "config.h"
+ #endif
+ 
++#include <errno.h>
++#include <linux/dma-buf.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ #include <unistd.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+@@ -546,6 +550,13 @@ struct vrend_surface {
+    struct vrend_resource *texture;
+ };
+ 
++/* Shadow textures, see "Shadow textures" further down. Call before GL reads
++ * from / writes to a resource; no-ops for ordinary resources. */
++static void vrend_shadow_read(struct vrend_resource *res);
++static void vrend_shadow_write(struct vrend_resource *res);
++static void vrend_shadow_views(struct vrend_sub_context *sub_ctx, int shader_type);
++static void vrend_shadow_framebuffer(struct vrend_sub_context *sub_ctx);
++
+ struct vrend_sampler_state {
+    struct pipe_sampler_state base;
+    struct vrend_sub_context *sub_ctx;
+@@ -4817,6 +4828,9 @@ void vrend_clear(struct vrend_context *ctx, unsigned buffers,
+ 
+    vrend_use_program(NULL);
+ 
++   if (buffers & PIPE_CLEAR_COLOR)
++      vrend_shadow_framebuffer(sub_ctx);
++
+    glDisable(GL_SCISSOR_TEST);
+ 
+    float colorf[4];
+@@ -4867,6 +4881,8 @@ int vrend_clear_texture(struct vrend_context* ctx,
+ {
+    GLenum format, type;
+ 
++   vrend_shadow_write(res);
++
+    enum virgl_formats fmt = res->base.format;
+    format = tex_conv_table[fmt].glformat;
+    type = tex_conv_table[fmt].gltype;
+@@ -4922,6 +4938,8 @@ void vrend_clear_surface(struct vrend_context *ctx, uint32_t surf_handle,
+    if (render_condition_enabled == false)
+       vrend_pause_render_condition(ctx, true);
+ 
++   vrend_shadow_write(surf->texture);
++
+    glScissor(dstx, dsty, width, height);
+    glEnable(GL_SCISSOR_TEST);
+    ctx->sub->scissor_state_dirty = (1 << 0);
+@@ -5989,6 +6007,10 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+       }
+    }
+ 
++   for (int i = PIPE_SHADER_VERTEX; i < PIPE_SHADER_COMPUTE; i++)
++      vrend_shadow_views(sub_ctx, i);
++   vrend_shadow_framebuffer(sub_ctx);
++
+    vrend_draw_bind_objects(sub_ctx, program_select_result == PROGRAMM_NEW);
+    vrend_fill_sysval_uniform_block(sub_ctx);
+ 
+@@ -6242,6 +6264,7 @@ void vrend_launch_grid(struct vrend_context *ctx,
+ 
+    vrend_use_program(sub_ctx->prog);
+ 
++   vrend_shadow_views(sub_ctx, PIPE_SHADER_COMPUTE);
+    vrend_set_active_pipeline_stage(sub_ctx->prog, PIPE_SHADER_COMPUTE);
+    vrend_draw_bind_ubo_shader(sub_ctx, PIPE_SHADER_COMPUTE, 0);
+    vrend_draw_bind_const_shader(sub_ctx, PIPE_SHADER_COMPUTE, new_program);
+@@ -8675,7 +8698,11 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
  
     if (!image_oes) {
        vrend_resource_d3d_init(gr, format);
@@ -107,7 +180,7 @@ index 2e289335..83297e23 100644
        if (gr->gbm_bo && !has_bit(gr->storage_bits, VREND_STORAGE_EGL_IMAGE))
           return 0;
  
-@@ -8904,10 +8908,99 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
+@@ -8904,10 +8931,181 @@ vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args
     return &gr->base;
  }
  
@@ -139,91 +212,219 @@ index 2e289335..83297e23 100644
 +   return &gr->base;
 +}
 +
-+/* FIX (b): copyback CPU del shadow RT. Lee la textura GL propia a dst (mmap del
-+ * udmabuf) respetando dst_stride_bytes (padding por fila). Corre en el contexto
-+ * GL del cliente (lo asegura el llamador, en el hook de fin de frame). */
-+void vrend_renderer_readback_shadow(struct vrend_resource *res, void *dst,
-+                                    uint32_t dst_stride_bytes)
++/* Shadow textures
++ *
++ * NVIDIA can neither render into nor sample a foreign linear dma-buf, so an
++ * imported one is backed by a plain GL texture of ours, and the pixels are
++ * copied between the two on the CPU:
++ *
++ *  - dma-buf -> texture right before the first GL use in each submit, because
++ *    another process may have written the buffer since the last one;
++ *  - texture -> dma-buf at the end of the submit, only if GL wrote to it.
++ *    Copying back a buffer that was only sampled would overwrite the frame its
++ *    producer may be drawing at that very moment.
++ *
++ * The copies use the resource's own format: assuming 4 bytes per pixel ran past
++ * the end of RGB565 buffers.
++ */
++static struct list_head shadow_dirty_list = { &shadow_dirty_list, &shadow_dirty_list };
++static uint32_t shadow_epoch = 1;
++
++static void vrend_shadow_cpu_access(struct vrend_resource *res, uint64_t flags)
 +{
-+   if (!res || !res->gl_id || !dst)
-+      return;
-+
-+   glBindTexture(res->target, res->gl_id);
-+   glPixelStorei(GL_PACK_ALIGNMENT, 1);
-+   glPixelStorei(GL_PACK_ROW_LENGTH, dst_stride_bytes / 4);  /* en PIXELES */
-+
-+   while (glGetError() != GL_NO_ERROR) {}  /* limpiar errores previos */
-+   if (!vrend_state.use_gles) {
-+      /* desktop GL: glGetTexImage lee en orden de almacenamiento (top-down),
-+       * que matchea el udmabuf de gralloc; sin FBO, sin flip. */
-+      glGetTexImage(res->target, 0, GL_RGBA, GL_UNSIGNED_BYTE, dst);
-+   } else {
-+      /* GLES: no hay glGetTexImage. FBO + glReadPixels (lee bottom-up -> queda
-+       * dado vuelta; si algun dia corre en GLES hay que flipear filas). */
-+      GLuint fbo = 0;
-+      glGenFramebuffers(1, &fbo);
-+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-+                             res->target, res->gl_id, 0);
-+      glReadPixels(0, 0, res->base.width0, res->base.height0,
-+                   GL_RGBA, GL_UNSIGNED_BYTE, dst);
-+      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-+      glDeleteFramebuffers(1, &fbo);
-+   }
-+
-+   glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-+   glPixelStorei(GL_PACK_ALIGNMENT, 4);
-+   glBindTexture(res->target, 0);
++   struct dma_buf_sync sync = { .flags = flags };
++   while (ioctl(res->shadow_fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 &&
++          (errno == EINTR || errno == EAGAIN)) {}
 +}
 +
-+/* FIX B (sampler-shadow): sube por CPU el contenido del udmabuf (src, con padding
-+ * src_stride_bytes por fila) a la textura GL NATIVA del shadow, para que NVIDIA la
-+ * samplee bien (no puede samplear el EGLImage foreign udmabuf-linear). Corre en el
-+ * contexto del cliente, ANTES de los draws que la samplean. */
-+void vrend_renderer_upload_shadow(struct vrend_resource *res, const void *src,
-+                                  uint32_t src_stride_bytes)
++int vrend_renderer_resource_set_shadow(struct vrend_resource *res, int fd,
++                                       void *map, size_t map_size,
++                                       uint32_t offset, uint32_t stride)
 +{
-+   if (!res || !res->gl_id || !src)
++   const uint32_t blocksize = util_format_get_blocksize(res->base.format);
++   const uint64_t row = (uint64_t)res->base.width0 * blocksize;
++
++   if (!res->shadow_rt || res->shadow_map || res->target != GL_TEXTURE_2D ||
++       !blocksize || !res->base.height0 || stride % blocksize || stride < row ||
++       offset + (uint64_t)stride * (res->base.height0 - 1) + row > map_size) {
++      virgl_error("dma-buf does not fit its layout: %s %ux%u stride %u offset %u size %zu\n",
++                  util_format_name(res->base.format), res->base.width0,
++                  res->base.height0, stride, offset, map_size);
++      return EINVAL;
++   }
++
++   res->shadow_fd = fd;
++   res->shadow_map = map;
++   res->shadow_map_size = map_size;
++   res->shadow_offset = offset;
++   res->shadow_row_length = stride / blocksize;
++   return 0;
++}
++
++static void vrend_shadow_read(struct vrend_resource *res)
++{
++   if (!res || !res->shadow_map || res->shadow_dirty ||
++       res->shadow_epoch == shadow_epoch)
 +      return;
++   res->shadow_epoch = shadow_epoch;
++
++   vrend_shadow_cpu_access(res, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
 +   glBindTexture(res->target, res->gl_id);
 +   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-+   glPixelStorei(GL_UNPACK_ROW_LENGTH, src_stride_bytes / 4);  /* en PIXELES */
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, res->shadow_row_length);
 +   glTexSubImage2D(res->target, 0, 0, 0, res->base.width0, res->base.height0,
-+                   GL_RGBA, GL_UNSIGNED_BYTE, src);
++                   tex_conv_table[res->base.format].glformat,
++                   tex_conv_table[res->base.format].gltype,
++                   (const char *)res->shadow_map + res->shadow_offset);
 +   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 +   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 +   glBindTexture(res->target, 0);
++   vrend_shadow_cpu_access(res, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
++}
++
++static void vrend_shadow_write(struct vrend_resource *res)
++{
++   if (!res || !res->shadow_map || res->shadow_dirty)
++      return;
++   /* The write may cover only part of the image. */
++   vrend_shadow_read(res);
++   res->shadow_dirty = true;
++   list_addtail(&res->shadow_head, &shadow_dirty_list);
++}
++
++static void vrend_shadow_views(struct vrend_sub_context *sub_ctx, int shader_type)
++{
++   uint32_t mask = sub_ctx->prog->samplers_used_mask[shader_type];
++   while (mask) {
++      struct vrend_sampler_view *view = sub_ctx->views[shader_type].views[u_bit_scan(&mask)];
++      if (view)
++         vrend_shadow_read(view->texture);
++   }
++
++   mask = sub_ctx->images_used_mask[shader_type] & sub_ctx->prog->images_used_mask[shader_type];
++   while (mask)
++      vrend_shadow_write(sub_ctx->image_views[shader_type][u_bit_scan(&mask)].texture);
++}
++
++static void vrend_shadow_framebuffer(struct vrend_sub_context *sub_ctx)
++{
++   for (int i = 0; i < sub_ctx->nr_cbufs; i++) {
++      if (sub_ctx->surf[i])
++         vrend_shadow_write(sub_ctx->surf[i]->texture);
++   }
++}
++
++void vrend_renderer_shadow_begin(void)
++{
++   shadow_epoch++;
++}
++
++void vrend_renderer_shadow_flush(void)
++{
++   struct vrend_resource *res, *tmp;
++
++   LIST_FOR_EACH_ENTRY_SAFE(res, tmp, &shadow_dirty_list, shadow_head) {
++      list_del(&res->shadow_head);
++      res->shadow_dirty = false;
++
++      vrend_shadow_cpu_access(res, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
++      glBindTexture(res->target, res->gl_id);
++      glPixelStorei(GL_PACK_ALIGNMENT, 1);
++      glPixelStorei(GL_PACK_ROW_LENGTH, res->shadow_row_length);
++      /* Desktop GL only (what NVIDIA gives us): rows come out in storage order,
++       * which is the dma-buf's. */
++      glGetTexImage(res->target, 0, tex_conv_table[res->base.format].glformat,
++                    tex_conv_table[res->base.format].gltype,
++                    (char *)res->shadow_map + res->shadow_offset);
++      glPixelStorei(GL_PACK_ROW_LENGTH, 0);
++      glPixelStorei(GL_PACK_ALIGNMENT, 4);
++      glBindTexture(res->target, 0);
++      vrend_shadow_cpu_access(res, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
++   }
 +}
 +
  void vrend_renderer_resource_destroy(struct vrend_resource *res)
  {
++   if (res->shadow_map) {
++      if (res->shadow_dirty)
++         list_del(&res->shadow_head);
++      munmap(res->shadow_map, res->shadow_map_size);
++      close(res->shadow_fd);
++   }
++
     if (has_bit(res->storage_bits, VREND_STORAGE_GL_TEXTURE)) {
 -      glDeleteTextures(1, &res->gl_id);
-+      /* NVIDIA surfaceless SIGSEGVs when deleting a texture backed by an imported
-+       * EGLImage (immutable, not re-specifiable; the respecify candidate breaks
-+       * rendering). Skip the delete for those: a bounded, controlled leak on the
-+       * EGLImage-backed sampler path (the shadow path uses plain textures). */
++      /* QA-fix (b): NVIDIA surfaceless SIGSEGVs al borrar texturas respaldadas por
++       * EGLImage importado (inmutables, no re-especificables; el candidato de respecify
++       * rompe el rendering). Saltamos el delete para esas: leak controlado, acotado
++       * guest-side por dedup del swapchain (dominio del Claude personal). */
 +      if (!has_bit(res->storage_bits, VREND_STORAGE_EGL_IMAGE))
 +         glDeleteTextures(1, &res->gl_id);
     } else if (has_bit(res->storage_bits, VREND_STORAGE_GL_BUFFER)) {
        glDeleteBuffers(1, &res->gl_id);
        if (res->tbo_tex_id)
+@@ -9288,6 +9486,8 @@ static int vrend_renderer_transfer_write_iov(struct vrend_context *ctx,
+ {
+    void *data;
+ 
++   vrend_shadow_write(res);
++
+    if ((is_only_bit(res->storage_bits, VREND_STORAGE_GUEST_MEMORY) ||
+        has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) && res->iov) {
+       return vrend_copy_iovec(iov, num_iovs, info->offset,
+@@ -9957,6 +10157,8 @@ static int vrend_renderer_transfer_send_iov(struct vrend_context *ctx,
+                                             const struct iovec *iov, int num_iovs,
+                                             const struct vrend_transfer_info *info)
+ {
++   vrend_shadow_read(res);
++
+    if ((is_only_bit(res->storage_bits, VREND_STORAGE_GUEST_MEMORY) ||
+        has_bit(res->storage_bits, VREND_STORAGE_HOST_SYSTEM_MEMORY)) && res->iov) {
+       return vrend_copy_iovec(res->iov, res->num_iovs, info->box->x,
+@@ -10717,6 +10919,9 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
+       return;
+    }
+ 
++   vrend_shadow_read(src_res);
++   vrend_shadow_write(dst_res);
++
+    VREND_DEBUG(dbg_copy_resource, ctx, "COPY_REGION: From %s ms:%d [%d, %d, %d]+[%d, %d, %d] lvl:%d "
+                                    "To %s ms:%d [%d, %d, %d]\n",
+                                    util_format_name(src_res->base.format), src_res->base.nr_samples,
+@@ -11240,6 +11445,9 @@ void vrend_renderer_blit(struct vrend_context *ctx,
+    if (ctx->in_error)
+       return;
+ 
++   vrend_shadow_read(src_res);
++   vrend_shadow_write(dst_res);
++
+    if (unlikely(info->src.format >= VIRGL_FORMAT_MAX ||
+                 tex_conv_table[info->src.format].format == VIRGL_FORMAT_NONE)) {
+       vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_FORMAT, info->src.format);
 diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
-index adb1213a..c227bc6a 100644
+index adb1213a..5d18eada 100644
 --- a/src/vrend/vrend_renderer.h
 +++ b/src/vrend/vrend_renderer.h
-@@ -115,6 +115,10 @@ struct vrend_resource {
+@@ -115,6 +115,18 @@ struct vrend_resource {
     uint32_t blob_id;
     struct list_head head;
     bool is_imported;
-+   /* FIX (b): render-target respaldado por udmabuf/linear que NVIDIA no puede
-+    * rendear. Se crea como textura GL propia (GEM) en vez de EGLImage; el
-+    * contenido se copia por CPU al udmabuf (copyback) en el fin de frame. */
++   /* Imported linear dma-buf that NVIDIA cannot use directly: gl_id is a plain
++    * texture and the pixels are copied, see "Shadow textures" in the .c file.
++    * The mapping and the fd are owned by the resource. */
 +   bool shadow_rt;
++   bool shadow_dirty;           /* GL wrote to it; on shadow_dirty_list */
++   int shadow_fd;
++   void *shadow_map;
++   size_t shadow_map_size;
++   uint32_t shadow_offset;
++   uint32_t shadow_row_length;  /* in pixels */
++   uint32_t shadow_epoch;       /* last submit that uploaded it */
++   struct list_head shadow_head;
  };
  
  #define VIRGL_TEXTURE_NEED_SWIZZLE        (1 << 0)
-@@ -290,6 +294,20 @@ struct pipe_resource *
+@@ -290,6 +302,18 @@ struct pipe_resource *
  vrend_renderer_resource_create(const struct vrend_renderer_resource_create_args *args,
                                 void *image_eos);
  
@@ -232,14 +433,12 @@ index adb1213a..c227bc6a 100644
 +struct pipe_resource *
 +vrend_renderer_resource_create_shadow(const struct vrend_renderer_resource_create_args *args);
 +
-+/* FIX (b): copyback CPU — lee la textura GL del shadow RT a dst (mmap del udmabuf),
-+ * con dst_stride_bytes de padding por fila. Debe correr en el contexto del cliente. */
-+void vrend_renderer_readback_shadow(struct vrend_resource *res, void *dst,
-+                                    uint32_t dst_stride_bytes);
-+
-+/* FIX B: sube udmabuf (src) a la textura GL nativa del shadow (antes de samplear). */
-+void vrend_renderer_upload_shadow(struct vrend_resource *res, const void *src,
-+                                  uint32_t src_stride_bytes);
++int vrend_renderer_resource_set_shadow(struct vrend_resource *res, int fd,
++                                       void *map, size_t map_size,
++                                       uint32_t offset, uint32_t stride);
++/* Bracket every command submission. */
++void vrend_renderer_shadow_begin(void);
++void vrend_renderer_shadow_flush(void);
 +
  int vrend_create_surface(struct vrend_context *ctx, uint32_t handle,
                           struct vrend_resource *res,
@@ -357,7 +556,7 @@ index 3a7381f7..7f0619f6 100644
     VCMD_SUBMIT_CMD2_FLAG_RING_IDX = 1 << 0,
     VCMD_SUBMIT_CMD2_FLAG_IN_FENCE_FD = 1 << 1,
 diff --git a/vtest/vtest_renderer.c b/vtest/vtest_renderer.c
-index f3212ad7..2e9a1764 100644
+index f3212ad7..04490d15 100644
 --- a/vtest/vtest_renderer.c
 +++ b/vtest/vtest_renderer.c
 @@ -32,6 +32,7 @@
@@ -368,13 +567,12 @@ index f3212ad7..2e9a1764 100644
  #include <limits.h>
  #include <c11/threads.h>
  
-@@ -44,16 +45,25 @@
+@@ -44,16 +45,24 @@
  #include <sys/uio.h>
  #include <sys/socket.h>
  #include <sys/mman.h>
 +#include <sys/ioctl.h>
 +#include <stdbool.h>
-+#include <linux/dma-buf.h>  /* FIX (b): DMA_BUF_IOCTL_SYNC para el copyback CPU */
  #ifdef HAVE_EVENTFD_H
  #include <sys/eventfd.h>
  #endif
@@ -396,7 +594,7 @@ index f3212ad7..2e9a1764 100644
  #include "threadpool.h"
  
  #include "util.h"
-@@ -160,6 +170,13 @@ struct vtest_context {
+@@ -160,6 +169,13 @@ struct vtest_context {
     struct util_hash_table *resource_table;
     struct util_hash_table *sync_table;
  
@@ -410,22 +608,7 @@ index f3212ad7..2e9a1764 100644
     struct vtest_timeline timelines[VTEST_MAX_TIMELINE_COUNT];
  
     struct list_head sync_waits;
-@@ -275,11 +292,14 @@ static struct vtest_resource *vtest_new_resource(uint32_t client_res_id)
-    return res;
- }
- 
-+static void shadow_unregister(uint32_t res_id);  /* FIX (b): def mas abajo */
-+
- static void vtest_unref_resource(struct vtest_resource *res)
- {
-    /* virgl_renderer_ctx_detach_resource and virgl_renderer_resource_detach_iov
-     * are implied
-     */
-+   shadow_unregister(res->res_id);  /* FIX (b): munmap+close del udmabuf del shadow */
-    virgl_renderer_resource_unref(res->res_id);
- 
-    if (res->iov.iov_base)
-@@ -865,6 +885,13 @@ static struct vtest_context *vtest_get_current_context(void)
+@@ -865,6 +881,13 @@ static struct vtest_context *vtest_get_current_context(void)
     return renderer.current_context;
  }
  
@@ -439,141 +622,26 @@ index f3212ad7..2e9a1764 100644
  int vtest_ping_protocol_version(UNUSED uint32_t length_dw)
  {
     struct vtest_context *ctx = vtest_get_current_context();
-@@ -1470,6 +1497,110 @@ int vtest_resource_unref(UNUSED uint32_t length_dw)
-    return 0;
- }
- 
-+/* ===== FIX (b): GEM shadow + copyback CPU para render-targets udmabuf/linear =====
-+ * NVIDIA no aterriza el render en un EGLImage importado de udmabuf/sysmem (linear);
-+ * sí en su propio GEM. Para esos RT creamos una textura GL propia (GEM) donde NVIDIA
-+ * rinde, y copiamos su contenido por CPU al udmabuf (lo que consume scanout/encoder)
-+ * al fin de frame. Tabla por-proceso (el daemon forkea por cliente). */
-+#define SHADOW_MAX 32
-+struct shadow_rt_ent {
-+   uint32_t res_id;
-+   int      dup_fd;
-+   void    *map;
-+   size_t   size;
-+   uint32_t stride;   /* bytes por fila del udmabuf (con padding) */
-+   uint32_t w, h;
-+   bool     used;
-+};
-+static struct shadow_rt_ent shadow_tab[SHADOW_MAX];
-+static int shadow_n = 0;
-+
-+static void shadow_register(uint32_t res_id, int dup_fd, void *map, size_t size,
-+                            uint32_t stride, uint32_t w, uint32_t h)
-+{
-+   int slot = -1;
-+   for (int i = 0; i < shadow_n; i++)
-+      if (!shadow_tab[i].used) { slot = i; break; }
-+   if (slot < 0) {
-+      if (shadow_n >= SHADOW_MAX) {
-+         fprintf(stderr, "[SHADOW] tabla llena (%d), copyback OFF para res_id=%u\n",
-+                 SHADOW_MAX, res_id);
-+         if (map && map != MAP_FAILED) munmap(map, size);
-+         if (dup_fd >= 0) close(dup_fd);
-+         return;
-+      }
-+      slot = shadow_n++;
-+   }
-+   shadow_tab[slot].res_id = res_id;
-+   shadow_tab[slot].dup_fd = dup_fd;
-+   shadow_tab[slot].map    = map;
-+   shadow_tab[slot].size   = size;
-+   shadow_tab[slot].stride = stride;
-+   shadow_tab[slot].w      = w;
-+   shadow_tab[slot].h      = h;
-+   shadow_tab[slot].used   = true;
-+}
-+
-+static void shadow_unregister(uint32_t res_id)
-+{
-+   for (int i = 0; i < shadow_n; i++) {
-+      if (shadow_tab[i].used && shadow_tab[i].res_id == res_id) {
-+         if (shadow_tab[i].map && shadow_tab[i].map != MAP_FAILED)
-+            munmap(shadow_tab[i].map, shadow_tab[i].size);
-+         if (shadow_tab[i].dup_fd >= 0)
-+            close(shadow_tab[i].dup_fd);
-+         shadow_tab[i].used = false;
-+         shadow_tab[i].map = NULL;
-+         shadow_tab[i].dup_fd = -1;
-+      }
-+   }
-+}
-+
-+/* FIX B (sampler-shadow): sube udmabuf -> textura GL nativa de cada shadow, para
-+ * que NVIDIA la samplee bien en el composite (no puede samplear el EGLImage foreign
-+ * udmabuf-linear). Corre ANTES del submit (draws que la samplean). El pre-upload en
-+ * un productor es inocuo (lo pisa su propio render) y además corrige updates parciales. */
-+static void shadow_upload_all(void)
-+{
-+   for (int i = 0; i < shadow_n; i++) {
-+      if (!shadow_tab[i].used || !shadow_tab[i].map)
-+         continue;
-+#ifdef DMA_BUF_IOCTL_SYNC
-+      struct dma_buf_sync s;
-+      s.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
-+      ioctl(shadow_tab[i].dup_fd, DMA_BUF_IOCTL_SYNC, &s);
-+#endif
-+      virgl_renderer_resource_upload_shadow(shadow_tab[i].res_id, shadow_tab[i].map,
-+                                            shadow_tab[i].stride);
-+#ifdef DMA_BUF_IOCTL_SYNC
-+      s.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-+      ioctl(shadow_tab[i].dup_fd, DMA_BUF_IOCTL_SYNC, &s);
-+#endif
-+   }
-+}
-+
-+/* Copyback de todos los shadow RT: textura GL -> udmabuf (con DMA_BUF_SYNC para
-+ * coherencia del consumidor). Corre en el contexto GL del cliente (post-fence). */
-+static void shadow_copyback_all(void)
-+{
-+   for (int i = 0; i < shadow_n; i++) {
-+      if (!shadow_tab[i].used || !shadow_tab[i].map)
-+         continue;
-+#ifdef DMA_BUF_IOCTL_SYNC
-+      struct dma_buf_sync s;
-+      s.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE;
-+      ioctl(shadow_tab[i].dup_fd, DMA_BUF_IOCTL_SYNC, &s);
-+#endif
-+      virgl_renderer_resource_readback_shadow(shadow_tab[i].res_id,
-+                                              shadow_tab[i].map,
-+                                              shadow_tab[i].stride);
-+#ifdef DMA_BUF_IOCTL_SYNC
-+      s.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
-+      ioctl(shadow_tab[i].dup_fd, DMA_BUF_IOCTL_SYNC, &s);
-+#endif
-+   }
-+}
-+
- int vtest_submit_cmd(uint32_t length_dw)
- {
-    struct vtest_context *ctx = vtest_get_current_context();
-@@ -1491,6 +1622,10 @@ int vtest_submit_cmd(uint32_t length_dw)
+@@ -1491,6 +1514,8 @@ int vtest_submit_cmd(uint32_t length_dw)
        return -1;
     }
  
-+   /* FIX B (sampler-shadow): subir udmabuf -> textura GL nativa ANTES de los draws
-+    * de este submit, para que el composite (fork consumidor) samplee la nativa. */
-+   shadow_upload_all();
++   virgl_renderer_shadow_begin();
 +
     ret = virgl_renderer_submit_cmd(cbuf, ctx->ctx_id, length_dw);
  
     free(cbuf);
-@@ -1498,6 +1633,11 @@ int vtest_submit_cmd(uint32_t length_dw)
+@@ -1498,6 +1523,9 @@ int vtest_submit_cmd(uint32_t length_dw)
        return -1;
  
     vtest_create_implicit_fence(&renderer);
 +
-+   /* FIX (b): copyback de los shadow RT (textura GL -> udmabuf) DESPUES del submit
-+    * (draws+flush aplicados), en el contexto GL de este cliente. */
-+   shadow_copyback_all();
++   virgl_renderer_shadow_flush();
 +
     return 0;
  }
  
-@@ -2491,6 +2631,295 @@ int vtest_resource_import_blob(uint32_t length_dw)
+@@ -2491,6 +2519,297 @@ int vtest_resource_import_blob(uint32_t length_dw)
     return vtest_block_write(ctx->out_fd, resp_buf, sizeof(resp_buf)) >= 0 ? 0 : -1;
  }
  
@@ -650,19 +718,21 @@ index f3212ad7..2e9a1764 100644
 +         goto respond;
 +      }
 +
-+      /* guardar el udmabuf del guest para el copyback (dup + mmap RW) */
-+      size_t msize = (size_t)stride * height;
-+      int dfd = dup(fd);
-+      void *map = (dfd >= 0) ? mmap(NULL, msize, PROT_READ | PROT_WRITE, MAP_SHARED, dfd, 0)
-+                             : MAP_FAILED;
-+      if (dfd >= 0 && map != MAP_FAILED) {
-+         shadow_register(res->res_id, dfd, map, msize, stride, width, height);
-+      } else {
-+         fprintf(stderr, "[SHADOW] WARN sin copyback res_id=%u (dup/mmap fallo)\n", res->res_id);
-+         if (map != MAP_FAILED) munmap(map, msize);
-+         if (dfd >= 0) close(dfd);
++      /* Without the buffer behind it the resource would be a black texture, so
++       * a failure here fails the import. */
++      const off_t bufsize = lseek(fd, 0, SEEK_END);
++      void *map = bufsize > 0 ? mmap(NULL, bufsize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
++                              : MAP_FAILED;
++      ret = map == MAP_FAILED ? EINVAL :
++            virgl_renderer_resource_set_shadow(res->res_id, fd, map, bufsize, offset, stride);
++      if (ret) {
++         report_failed_call("virgl_renderer_resource_set_shadow", ret);
++         if (map != MAP_FAILED)
++            munmap(map, bufsize);
++         close(fd);
++         vtest_unref_resource(res);
++         goto respond;
 +      }
-+      close(fd);
 +
 +      virgl_renderer_ctx_attach_resource(ctx->ctx_id, res->res_id);
 +      util_hash_table_set(ctx->resource_table, intptr_to_pointer(res->res_id), res);
@@ -869,7 +939,7 @@ index f3212ad7..2e9a1764 100644
  int vtest_sync_export_sync_file(uint32_t length_dw)
  {
     struct vtest_context *ctx = vtest_get_current_context();
-@@ -2560,7 +2989,7 @@ int vtest_sync_export_sync_file(uint32_t length_dw)
+@@ -2560,7 +2879,7 @@ int vtest_sync_export_sync_file(uint32_t length_dw)
     return ret >= 0 ? 0 : ret;
  }
  
@@ -878,22 +948,20 @@ index f3212ad7..2e9a1764 100644
  {
     struct vtest_context *ctx = vtest_get_current_context();
     uint32_t *submit_cmd2_buf;
-@@ -2587,6 +3016,9 @@ int vtest_submit_cmd2(uint32_t length_dw)
+@@ -2587,6 +2906,8 @@ int vtest_submit_cmd2(uint32_t length_dw)
        return -EINVAL;
     }
  
-+   /* FIX B: subir udmabuf -> textura GL nativa ANTES de los draws (para el composite). */
-+   shadow_upload_all();
++   virgl_renderer_shadow_begin();
 +
     for (i = 0; i < batch_count; i++) {
        struct vcmd_submit_cmd2_batch batch = {
           .flags = submit_cmd2_buf[VCMD_SUBMIT_CMD2_BATCH_FLAGS(i)],
-@@ -2620,9 +3052,17 @@ int vtest_submit_cmd2(uint32_t length_dw)
+@@ -2620,9 +2941,16 @@ int vtest_submit_cmd2(uint32_t length_dw)
  
     free(submit_cmd2_buf);
  
-+   /* FIX (b)/B: copyback textura GL -> udmabuf DESPUES de los draws (output del composite). */
-+   shadow_copyback_all();
++   virgl_renderer_shadow_flush();
 +
     return 0;
  }
@@ -907,7 +975,7 @@ index f3212ad7..2e9a1764 100644
  
  int vtest_drm_sync_create(UNUSED uint32_t length_dw)
 diff --git a/vtest/vtest_server.c b/vtest/vtest_server.c
-index dcf1b192..2bab137b 100644
+index dcf1b192..a800190e 100644
 --- a/vtest/vtest_server.c
 +++ b/vtest/vtest_server.c
 @@ -33,6 +33,7 @@
@@ -918,16 +986,21 @@ index dcf1b192..2bab137b 100644
  #include <netinet/in.h>
  #include <sys/un.h>
  #include <fcntl.h>
-@@ -321,7 +322,7 @@ static void handler(int sig, siginfo_t *si, void *unused)
+@@ -320,8 +321,11 @@ static void handler(int sig, siginfo_t *si, void *unused)
+ {
     (void)sig; (void)si, (void)unused;
  
-    printf("SIGSEGV!\n");
+-   printf("SIGSEGV!\n");
 -   exit(EXIT_FAILURE);
++   /* Not printf: stdout is buffered when it is not a terminal and _exit() would
++    * drop the message, leaving no trace of the crash in the journal. */
++   static const char msg[] = "virgl_test_server: SIGSEGV, this client's renderer is gone\n";
++   if (write(STDERR_FILENO, msg, sizeof(msg) - 1) < 0) {}
 +   _exit(EXIT_FAILURE);
  }
  
  static void vtest_server_set_signal_child(void)
-@@ -426,6 +427,11 @@ static void vtest_server_open_socket(void)
+@@ -426,6 +430,11 @@ static void vtest_server_open_socket(void)
        goto err;
     }
  
@@ -939,7 +1012,7 @@ index dcf1b192..2bab137b 100644
     return;
  
  err:
-@@ -732,6 +738,8 @@ static const struct vtest_command {
+@@ -732,6 +741,8 @@ static const struct vtest_command {
     HANDLER(RESOURCE_EXPORT_FD,          resource_export_fd,        true   ),
     HANDLER(SYNC_EXPORT_SYNC_FILE,       sync_export_sync_file,     true   ),
     HANDLER(RESOURCE_IMPORT_BLOB,        resource_import_blob,      true   ),
@@ -948,7 +1021,7 @@ index dcf1b192..2bab137b 100644
  };
  
  static int vtest_client_dispatch_commands(struct vtest_client *client)
-@@ -766,6 +774,8 @@ static int vtest_client_dispatch_commands(struct vtest_client *client)
+@@ -766,6 +777,8 @@ static int vtest_client_dispatch_commands(struct vtest_client *client)
  
     vtest_poll_resource_busy_wait();
     if (header[1] <= 0 || header[1] >= ARRAY_SIZE(vtest_commands)) {

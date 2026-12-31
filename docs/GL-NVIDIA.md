@@ -74,10 +74,21 @@ keeps the guest udmabuf mapped (`dup` + `mmap`):
 - **Consumer side (sampler view):** **upload** the guest udmabuf content into the native texture
   before sampling, then sample the native texture.
 
-All of this runs per-client in that fork's GL context. Byte order is `GL_RGBA`/`UNSIGNED_BYTE` =
-ABGR8888 DRM little-endian → direct `memcpy`, no swizzle. The native texture is deleted normally on
-destroy (**0 leak**, unlike the immutable foreign EGLImage path which had to skip
-`glDeleteTextures`).
+All of this runs per-client in that fork's GL context, with these rules (31/12/2026; each one fixes a
+bug seen on a real instance):
+
+- **The copy uses the buffer's own format.** It assumed 4 bytes per pixel, so an RGB565 window (CIFI)
+  was read past its end and the renderer died with SIGSEGV; the app then aborted in
+  `virgl_vtest_send_resource_create`.
+- **Upload on first use in a submit; copy back only what GL wrote.** Copying back every buffer let
+  SurfaceFlinger overwrite the frame an app was drawing.
+- **The guest waits for the host before handing a buffer over.** vtest exports no fence fds, so a
+  buffer counts as ready the moment it is queued. Without the wait, older frames show up in motion.
+- **Guest uploads into an imported buffer go through a temporary texture** (`host_only` in Mesa's virgl
+  driver). It has no guest memory to map, and uploads were lost without an error when the buffer was
+  idle: that is why launcher icons were missing.
+
+The native texture is deleted normally on destroy (**0 leak**).
 
 **Credit:** built with Claude (Anthropic) — direction and decisions by the maintainer
 ([`fogelmanjg`](https://github.com/fogelmanjg)), implementation largely Claude's. The root cause,
@@ -102,7 +113,9 @@ module side. The 1.7.x privileged line of redroid-forge is what integrates this.
 
 - Build the daemon (virglrenderer 1.11.0 + the import handler + fix B) → `virgl_test_server` +
   `libvirglrenderer.so.1.11.0`. See [`../patches/virglrenderer-gl/`](../patches/virglrenderer-gl/).
-- Run it with `--multi-clients` on the host, listening on the per-instance socket the forge binds.
+- Install it with [`../host/gl-daemon/install.sh`](../host/gl-daemon/) (as root). It enables a systemd
+  service that starts before Docker; without the socket, Docker creates a directory in its place and
+  no instance can start.
 - Encode is already **NVENC** on the same card (`nvenc_scm_daemon`, `/dev/nvenc-helper/`), a
   sibling of this project's encode work.
 
@@ -129,13 +142,3 @@ Improvement ladder (host-side first, cheapest first):
 4. **ceiling: all-in-GPU** — share a GPU dma-buf render → composition → NVENC so the frame never
    leaves the GPU; only the bitstream crosses. Requires the compositor output *and* NVENC input to
    move to GPU dma-buf.
-
-**Bounded-correctness caveat (`SHADOW_MAX = 32`):** the daemon's shadow table holds at most 32 live
-entries. The table frees itself as the guest unrefs imported resources (`shadow_unregister` in the
-resource destructor: `munmap` + `close` the udmabuf, free the slot; virgl destroys the GEM), so for
-normal swapchains it stays well bounded — this is why fix B leaks nothing and the earlier
-guest-side dedup idea is unnecessary. But if a swapchain ever kept **>32 live shadow buffers at
-once**, the table saturates and new ones *silently skip the copyback* (the error-path `[SHADOW]`
-"table full" `fprintf` fires). Not observed in validation (launcher/STK fine). The fix for that
-scenario, if it ever appears, is **dedup by gralloc buffer identity** (keeps live entries = the
-swapchain size, well under 32) — a known future lever, not a current task.
